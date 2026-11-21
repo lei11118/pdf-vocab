@@ -116,32 +116,14 @@ final class ContextualTranslationDriver: ObservableObject {
             await translateLocally(identity, generation: localGeneration)
             return
         }
-        let translationScope = identity.selection.verifiedPhraseTranslationScope
         let request: ContextualTranslationRequest
-        if let translationScope, translationScope.preferred || identity.selection.sentenceContext == nil,
-           let phraseRequest = try? ContextualTranslationRequest.make(from: translationScope.context,
-                                                                       verifiedPhraseGroupSpan: translationScope.span) {
-            request = phraseRequest
-        } else {
-            if translationScope != nil {
-                DiagLog.log("context.translation.prepare=phrase-scope-invalid fallback=selection")
-            }
-            guard let sentenceContext = identity.selection.sentenceContext else {
-                state = .unavailable("当前选区没有可验证的语境，无法生成语境译义；下方仍显示词典释义。")
-                DiagLog.log("context.translation.prepare=missing-context")
-                return
-            }
-            do {
-                request = try ContextualTranslationRequest.make(
-                    from: sentenceContext,
-                    verifiedPhraseGroupSpan: identity.selection.verifiedPhraseGroupSpan
-                )
-            } catch {
-                state = .unavailable(error.localizedDescription)
-                let reason = (error as? ContextualTranslationError)?.diagnosticCode ?? "unexpected"
-                DiagLog.log("context.translation.prepare=invalid-request reason=\(reason)")
-                return
-            }
+        do {
+            request = try ContextualTranslationRequest.make(for: identity.selection)
+        } catch {
+            state = .unavailable(error.localizedDescription)
+            let reason = (error as? ContextualTranslationError)?.diagnosticCode ?? "unexpected"
+            DiagLog.log("context.translation.prepare=invalid-request reason=\(reason)")
+            return
         }
 
         do {
@@ -258,18 +240,7 @@ final class ContextualTranslationDriver: ObservableObject {
     func translate(using session: TranslationSession) async {
         guard #available(iOS 26.4, *) else { return }
         await runTranslation { request in
-            let translator = AppleContextualTranslationAdapter.makeTranslator(
-                using: session,
-                sourceLanguageIdentifier: StandaloneSentenceTranslationCache.sourceLanguageIdentifier,
-                targetLanguageIdentifier: StandaloneSentenceTranslationCache.targetLanguageIdentifier
-            )
-            return try await ContextualTranslationService.shared.translate(
-                request,
-                sourceLanguageIdentifier: StandaloneSentenceTranslationCache.sourceLanguageIdentifier,
-                targetLanguageIdentifier: StandaloneSentenceTranslationCache.targetLanguageIdentifier,
-                backendVersion: AppleContextualTranslationAdapter.backendVersion,
-                using: translator
-            )
+            try await AppleContextualTranslationAdapter.translate(request, using: session)
         }
     }
 

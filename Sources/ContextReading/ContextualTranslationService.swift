@@ -455,11 +455,24 @@ private extension ContextualTranslationFreshDecode {
     }
 }
 
-/// Captures a TranslationSession only for the lifetime of one SwiftUI
-/// translationTask callback, matching Apple's session ownership model.
+/// Uses the caller's session for an interactive request or installed-language prefetch.
 @available(iOS 26.4, *)
 enum AppleContextualTranslationAdapter {
     static let backendVersion = "apple-attributed-token-alignment-v3-\(ProcessInfo.processInfo.operatingSystemVersionString)"
+
+    @MainActor
+    static func translate(_ request: ContextualTranslationRequest,
+                          using session: TranslationSession) async throws -> ContextualTranslationCandidate {
+        let source = StandaloneSentenceTranslationCache.sourceLanguageIdentifier
+        let target = StandaloneSentenceTranslationCache.targetLanguageIdentifier
+        return try await ContextualTranslationService.shared.translate(
+            request,
+            sourceLanguageIdentifier: source,
+            targetLanguageIdentifier: target,
+            backendVersion: backendVersion,
+            using: makeTranslator(using: session, sourceLanguageIdentifier: source, targetLanguageIdentifier: target)
+        )
+    }
 
     @MainActor
     static func makeTranslator(using session: TranslationSession,

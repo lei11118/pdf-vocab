@@ -3612,12 +3612,11 @@ final class ReaderCoordinator: NSObject {
 
     func toggleReadingSpeech() { SpeechService.shared.pauseOrContinue(owner: speechOwner) }
 
-    func visibleTranslationInputs() -> [LocalTranslationInput] {
+    func visibleTranslationSelections() -> [ContextualSelection] {
         guard let pdfView, contextReadingEnabled, !markMode else { return [] }
         let view = pdfView.bounds.inset(by: pdfView.safeAreaInsets)
         guard SelectionGeometry.isValid(view) else { return [] }
-        var inputs: [LocalTranslationInput] = []
-        var seen = Set<LocalTranslationInput>()
+        var selections: [ContextualSelection] = []
         let yRatios: [CGFloat] = [0.40, 0.25, 0.55, 0.70]
         let xRatios: [CGFloat] = [0.38, 0.62]
         for y in yRatios {
@@ -3633,13 +3632,12 @@ final class ReaderCoordinator: NSObject {
                 } else {
                     continue
                 }
-                guard let context = contextual?.sentenceContext,
-                      let input = LocalTranslationInput(context: context), seen.insert(input).inserted else { continue }
-                inputs.append(input)
-                if inputs.count == 4 { return inputs }
+                if let contextual, !selections.contains(contextual) {
+                    selections.append(contextual)
+                }
             }
         }
-        return inputs
+        return selections
     }
 
     func stopReadingSpeech() {

@@ -1415,18 +1415,50 @@ struct ReaderView: View {
 
     private func scheduleTranslationPrefetch() {
         translationPrefetch?.cancel()
-        guard contextReadingEnabled, translationModelID != TranslationModel.systemID,
-              scenePhase == .active, !markMode, !formulaCircleActive, cardContent == nil, wordInteraction.preview == nil else { return }
+        guard contextReadingEnabled, scenePhase == .active, !markMode, !formulaCircleActive,
+              cardContent == nil, wordInteraction.preview == nil else { return }
         let modelID = translationModelID
         let backend = translationBackend
         translationPrefetch = Task(priority: .utility) { @MainActor in
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
-            guard let inputs = readerHandle.coordinator?.visibleTranslationInputs() else { return }
-            for input in inputs {
-                guard !Task.isCancelled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
-                      ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
+            guard canPrefetchTranslation else { return }
+            if modelID == TranslationModel.systemID {
+                if #available(iOS 26.4, *) { await prefetchAppleTranslation() }
+                return
+            }
+            guard let selections = readerHandle.coordinator?.visibleTranslationSelections() else { return }
+            var seen = Set<LocalTranslationInput>()
+            for selection in selections {
+                guard canPrefetchTranslation, seen.count < 4 else { return }
+                let scope = selection.verifiedPhraseTranslationScope
+                let input = scope.flatMap { $0.preferred ? LocalTranslationInput(context: $0.context) : nil }
+                    ?? selection.sentenceContext.flatMap(LocalTranslationInput.init(context:))
+                guard let input, seen.insert(input).inserted else { continue }
                 _ = try? await LocalContextTranslation.shared.translate(input, modelID: modelID, backend: backend)
             }
+        }
+    }
+
+    private var canPrefetchTranslation: Bool {
+        !Task.isCancelled && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+    }
+
+    @available(iOS 26.4, *)
+    private func prefetchAppleTranslation() async {
+        let source = Locale.Language(identifier: StandaloneSentenceTranslationCache.sourceLanguageIdentifier)
+        let target = Locale.Language(identifier: StandaloneSentenceTranslationCache.targetLanguageIdentifier)
+        guard await LanguageAvailability().status(from: source, to: target) == .installed,
+              canPrefetchTranslation,
+              let selections = readerHandle.coordinator?.visibleTranslationSelections() else { return }
+        let session = TranslationSession(installedSource: source, target: target)
+        var requests: [ContextualTranslationRequest] = []
+        for selection in selections {
+            guard canPrefetchTranslation, requests.count < 4 else { return }
+            guard let request = try? ContextualTranslationRequest.make(for: selection),
+                  !requests.contains(request) else { continue }
+            requests.append(request)
+            _ = try? await AppleContextualTranslationAdapter.translate(request, using: session)
         }
     }
 

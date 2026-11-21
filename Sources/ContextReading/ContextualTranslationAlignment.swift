@@ -29,6 +29,18 @@ struct ContextualTranslationRequest: Equatable, Sendable {
 
     static let maximumInputUTF16Units = 2_048
 
+    static func make(for selection: ContextualSelection) throws -> ContextualTranslationRequest {
+        if let scope = selection.verifiedPhraseTranslationScope,
+           scope.preferred || selection.sentenceContext == nil,
+           let request = try? make(from: scope.context, verifiedPhraseGroupSpan: scope.span) {
+            return request
+        }
+        guard let context = selection.sentenceContext else {
+            throw ContextualTranslationError.incompleteSentence
+        }
+        return try make(from: context, verifiedPhraseGroupSpan: selection.verifiedPhraseGroupSpan)
+    }
+
     static func make(from context: SentenceContext,
                      verifiedPhraseGroupSpan: UTF16Span? = nil) throws -> ContextualTranslationRequest {
         guard context.kind == .completeSentence || context.kind == .layoutBlock else {
