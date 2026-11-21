@@ -726,11 +726,11 @@ public enum MathReadingService {
             }
             guard content.isComplete else { return unknownNode(for: atom) }
             var children: [MathExpressionNode] = []
-            if let left = inner.leftBoundary {
+            if let left = inner.leftBoundary, !left.nucleus.isEmpty {
                 children.append(MathExpressionNode(kind: .symbol, value: left.nucleus))
             }
             children.append(contentsOf: content.children)
-            if let right = inner.rightBoundary {
+            if let right = inner.rightBoundary, !right.nucleus.isEmpty {
                 children.append(MathExpressionNode(kind: .symbol, value: right.nucleus))
             }
             base = MathExpressionNode(kind: .sequence, children: children, isComplete: content.isComplete)

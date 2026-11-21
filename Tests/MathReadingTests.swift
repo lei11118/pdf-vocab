@@ -3,6 +3,17 @@ import XCTest
 @testable import PdfVocab
 
 final class MathReadingTests: XCTestCase {
+    func testPiecewiseLayoutWithInvisibleRightDelimiterProducesCompleteAST() throws {
+        let result = try XCTUnwrap(MathReadingService.resolveLayoutCases(
+            sourceText: "f(x) = {",
+            prefix: "f(x)=",
+            rows: [("3x+1", #"x\geq 2"#), ("x^{2}", "x<2")]
+        ))
+        XCTAssertTrue(try XCTUnwrap(result.ast).isComplete)
+        XCTAssertEqual(result.latex?.filter { !$0.isWhitespace },
+                       #"f(x)=\begin{cases}3x+1&x\geq2\\x^{2}&x<2\end{cases}"#)
+    }
+
     func testLexiconKeepsAmbiguousLookingLettersAndGreekDistinct() {
         XCTAssertEqual(MathSymbolLexicon.chineseName(for: "×"), "乘号")
         XCTAssertEqual(MathSymbolLexicon.latex(for: "×"), "\\times")
