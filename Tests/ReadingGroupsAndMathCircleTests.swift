@@ -202,6 +202,7 @@ final class MathCircleTests: XCTestCase {
         let received = expectation(description: "Formula circle returns a scan result")
         let coordinator = ReaderCoordinator(onPageChanged: { _ in }, onSelectionInfo: { current in
             guard let current, info == nil else { return }
+            XCTAssertTrue(Thread.isMainThread, "OCR updates the reader and its selection on the main thread")
             info = current
             received.fulfill()
         })

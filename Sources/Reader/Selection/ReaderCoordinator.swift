@@ -1189,7 +1189,7 @@ final class ReaderCoordinator: NSObject {
         }
         formulaScanTask?.cancel()
         onFormulaCircleOutcome?("正在识别扫描公式…")
-        formulaScanTask = Task { [weak self, weak page] in
+        formulaScanTask = Task { @MainActor [weak self, weak page] in
             let worker = Task.detached(priority: .userInitiated) {
                 ScannedFormulaReading.recognize(in: bitmap)
             }
