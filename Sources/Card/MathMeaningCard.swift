@@ -200,25 +200,13 @@ struct MathMeaningCard: View {
                         .accessibilityIdentifier("math-card-explanation")
                 }
 
-                if isParsed, result.ast?.isComplete == true {
-                    Label("结构解析完整", systemImage: "checkmark.circle")
-                        .font(.caption)
-                        .foregroundStyle(DS.accent)
-                } else {
-                    Label("请对照原图核对符号与结构。",
-                          systemImage: "exclamationmark.circle")
-                        .font(.caption)
-                        .foregroundStyle(DS.caution)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                VStack(alignment: .leading, spacing: DS.Space.xs) {
-                    HStack {
-                        Text("Unicode 形式")
-                            .font(DS.Fonts.caption)
-                            .foregroundStyle(DS.foreground2)
-                        Spacer()
-                        if let unicode = result.unicode, !unicode.isEmpty {
+                if let unicode = result.unicode, !unicode.isEmpty {
+                    VStack(alignment: .leading, spacing: DS.Space.xs) {
+                        HStack {
+                            Text("Unicode 形式")
+                                .font(DS.Fonts.caption)
+                                .foregroundStyle(DS.foreground2)
+                            Spacer()
                             Button {
                                 UIPasteboard.general.string = unicode
                                 copied = true
@@ -231,18 +219,12 @@ struct MathMeaningCard: View {
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("math-card-copy-unicode")
                         }
-                    }
-                    if let unicode = result.unicode, !unicode.isEmpty {
                         Text(unicode)
                             .font(.system(.body, design: .monospaced))
                             .foregroundStyle(DS.foreground1)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("math-card-unicode")
-                    } else {
-                        Text("此结构没有可无损复制的 Unicode 形式。")
-                            .font(.callout)
-                            .foregroundStyle(DS.foreground2)
                     }
                 }
 
