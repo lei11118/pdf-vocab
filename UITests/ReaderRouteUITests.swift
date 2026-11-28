@@ -580,17 +580,12 @@ extension ReaderRouteUITests {
                     withVelocity: .slow, thenHoldForDuration: 0)
         XCTAssertNotNil(waitForAudit(observer, timeout: 10) {
             abs(($0["scrollY"] as? Double ?? initialOffset) - initialOffset) > 24 && ($0["page"] as? Int) == 0
+                && self.point(in: $0, key: "wordPoints", text: "91", source: "text", edge: .end) != nil
         }, "Finger drag scrolls the PDF with the Pencil formula tool armed")
         XCTAssertTrue(instruction.label.contains("Apple Pencil"))
         XCTAssertFalse(app.staticTexts["math-card-source"].exists)
-        start.withOffset(CGVector(dx: 0, dy: -86)).press(
-            forDuration: 0.05, thenDragTo: start,
-            withVelocity: .slow, thenHoldForDuration: 0)
-        XCTAssertNotNil(waitForAudit(observer, timeout: 10) {
-            abs(($0["scrollY"] as? Double ?? initialOffset) - initialOffset) < 27 && ($0["page"] as? Int) == 0
-        }, "Return the fraction to its original screen area before opening the math card")
 
-        // Feed a sampled closed contour through the production completion path.
+        // Replay around the fraction at its current position after scrolling.
         let replay = app.buttons["reader.audit-replay-formula-circle"]
         XCTAssertTrue(replay.waitForExistence(timeout: 5))
         replay.tap()
