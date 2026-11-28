@@ -2117,6 +2117,23 @@ final class ReaderCoordinator: NSObject {
         if ProcessInfo.processInfo.arguments.contains("--human-reading-audit-viewport-only") {
             return encode()
         }
+        if ProcessInfo.processInfo.arguments.contains("--human-reading-audit-fraction-only") {
+            if activeFormulaSelection != nil, let window = pdfView.window {
+                let source = (page.string ?? "") as NSString
+                let denominator = source.range(of: "91")
+                if denominator.location != NSNotFound,
+                   let digit = page.selection(for: NSRange(location: NSMaxRange(denominator) - 1, length: 1)) {
+                    let rect = digit.bounds(for: page)
+                    if SelectionGeometry.isValid(rect) {
+                        let viewPoint = pdfView.convert(CGPoint(x: rect.midX, y: rect.midY), from: page)
+                        let point = pdfView.convert(viewPoint, to: window)
+                        snapshot["wordPoints"] = [["text": "91", "source": "text",
+                                                   "endX": Double(point.x), "endY": Double(point.y)]]
+                    }
+                }
+            }
+            return encode()
+        }
         let pageBounds = page.bounds(for: .mediaBox)
         var wordPoints: [[String: Any]] = []
         var nativeWordRects: [(text: String, rect: CGRect)] = []

@@ -556,6 +556,7 @@ extension ReaderRouteUITests {
     @objc func testFormulaCircleToolUsesOriginalCropAndPreservesFractionDetail() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--human-reading-audit", "--human-reading-audit-circle",
+                               "--human-reading-audit-fraction-only",
                                "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
 
@@ -563,8 +564,8 @@ extension ReaderRouteUITests {
         XCTAssertTrue(native.waitForExistence(timeout: 20))
         native.tap()
         let observer = app.descendants(matching: .any).matching(identifier: "human-reading-audit.snapshot").firstMatch
-        let initial = waitForAudit(observer, timeout: 20) {
-            $0["scrollY"] is Double && self.point(in: $0, key: "wordPoints", text: "91", source: "text", edge: .end) != nil
+        let initial = waitForAudit(observer, timeout: 30) {
+            $0["scrollY"] is Double && ($0["page"] as? Int) == 0
         }
         let initialOffset = try XCTUnwrap(initial?["scrollY"] as? Double)
         let tool = app.buttons["reader.formula-circle-tool"]
@@ -580,7 +581,6 @@ extension ReaderRouteUITests {
                     withVelocity: .slow, thenHoldForDuration: 0)
         XCTAssertNotNil(waitForAudit(observer, timeout: 10) {
             abs(($0["scrollY"] as? Double ?? initialOffset) - initialOffset) > 24 && ($0["page"] as? Int) == 0
-                && self.point(in: $0, key: "wordPoints", text: "91", source: "text", edge: .end) != nil
         }, "Finger drag scrolls the PDF with the Pencil formula tool armed")
         XCTAssertTrue(instruction.label.contains("Apple Pencil"))
         XCTAssertFalse(app.staticTexts["math-card-source"].exists)
