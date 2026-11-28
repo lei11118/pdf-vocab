@@ -76,5 +76,27 @@ final class LinkOutlinePolicyTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertGreaterThan(try verifyVisibleOutlines(), 0)
         XCTAssertEqual(page.annotations.filter { $0.type == "Link" }.count, 216)
+
+        page.rotation = 0
+        view.displayMode = .singlePageContinuous
+        view.displayDirection = .vertical
+        view.go(to: page)
+        view.layoutDocumentView()
+        try await Task.sleep(for: .milliseconds(200))
+        let scrollView = try XCTUnwrap(view.documentView?.superview as? UIScrollView)
+        let start = scrollView.contentOffset
+        var durations: [Double] = []
+        var viewportOffsets = Set<CGFloat>()
+        for step in 0..<24 {
+            let begin = ProcessInfo.processInfo.systemUptime
+            scrollView.setContentOffset(CGPoint(x: start.x, y: start.y + CGFloat(step * 8)), animated: false)
+            view.refreshLinkOutlines()
+            durations.append((ProcessInfo.processInfo.systemUptime - begin) * 1_000)
+            viewportOffsets.insert(view.convert(view.bounds, to: page).minY)
+        }
+        XCTAssertEqual(viewportOffsets.count, durations.count, "Each sample must move the viewport")
+        let sorted = durations.sorted()
+        let p95 = sorted[Int(ceil(Double(sorted.count) * 0.95)) - 1]
+        print(String(format: "OpenStax dense index: %d scroll updates, p95 %.2f ms", durations.count, p95))
     }
 }
