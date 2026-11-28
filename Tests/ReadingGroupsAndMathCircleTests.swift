@@ -108,6 +108,39 @@ final class MathCircleTests: XCTestCase {
     }
 
     @MainActor
+    func testScannedFractionReadsNumeratorAndDenominatorFromSeparateImageRows() throws {
+        func makeImage(withTrailingText: Bool) throws -> CGImage {
+            let size = CGSize(width: 210, height: 150)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                UIColor.black.setFill()
+                context.fill(CGRect(x: 26, y: 73, width: 122, height: 3))
+                let font = UIFont.monospacedSystemFont(ofSize: 43, weight: .regular)
+                let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.black]
+                ("73" as NSString).draw(at: CGPoint(x: 61, y: 12), withAttributes: attributes)
+                ("91" as NSString).draw(at: CGPoint(x: 61, y: 83), withAttributes: attributes)
+                if withTrailingText {
+                    ("=" as NSString).draw(at: CGPoint(x: 167, y: 46), withAttributes: attributes)
+                }
+            }
+            return try XCTUnwrap(image.cgImage)
+        }
+
+        let image = try makeImage(withTrailingText: false)
+        let rows = try XCTUnwrap(ScannedFormulaReading.stackedFractionRows(in: image))
+        XCTAssertLessThan(rows.numerator.width, 122)
+        XCTAssertLessThan(rows.denominator.width, 122)
+        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: image))
+        let result = ScannedFormulaReading.readingResult(for: candidate)
+        XCTAssertEqual(result.status, .parsedOCR)
+        XCTAssertEqual(result.latex, #"\frac{73}{91}"#)
+        XCTAssertNil(ScannedFormulaReading.stackedFractionRows(in: try makeImage(withTrailingText: true)))
+    }
+
+    @MainActor
     func testRasterFixtureHasAnImageAndNoVisibleNativeGlyphs() throws {
         let document = try XCTUnwrap(PDFDocument(data: HumanReadingAuditFixture.scanPDF()))
         let page = try XCTUnwrap(document.page(at: 0))

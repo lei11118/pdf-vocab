@@ -99,16 +99,24 @@ final class MathCircleGesture: UIGestureRecognizer {
     }
 }
 
-/// Vision is used only for one visible line from an image crop. Its output
-/// is presented as OCR to check against the original raster; an ambiguous
-/// stacked layout never gets reconstructed as a linear expression.
+/// Recognizes simple scanned expressions and keeps raster output marked for review.
 enum ScannedFormulaReading {
     enum Candidate: Sendable {
         case oneLine(String)
+        case fraction(numerator: String, denominator: String)
         case uncertain
     }
 
     static func recognize(in image: CGImage) -> Candidate? {
+        if let rows = stackedFractionRows(in: image) {
+            guard let numerator = recognizeFractionRow(rows.numerator),
+                  let denominator = recognizeFractionRow(rows.denominator) else { return .uncertain }
+            return .fraction(numerator: numerator, denominator: denominator)
+        }
+        return recognizeSingleLine(in: image)
+    }
+
+    private static func recognizeSingleLine(in image: CGImage) -> Candidate? {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
@@ -136,6 +144,16 @@ enum ScannedFormulaReading {
         let text: String?
         switch candidate {
         case .uncertain: text = nil
+        case .fraction(let numerator, let denominator):
+            let source = "(\(numerator))/(\(denominator))"
+            text = source
+            if isFractionRow(numerator), isFractionRow(denominator),
+               let parsed = MathReadingService.resolve("\\frac{\(numerator)}{\(denominator)}"),
+               parsed.status == .parsedText {
+                return MathReadingResult(sourceText: source, latex: parsed.latex, unicode: nil,
+                    explanation: "已按原图中的横线分开识别分子和分母。请核对数字和正负号。",
+                    status: .parsedOCR, ast: parsed.ast)
+            }
         case .oneLine(let line):
             text = line
             if let parsed = MathReadingService.resolve(line), parsed.status == .parsedText {
@@ -149,6 +167,100 @@ enum ScannedFormulaReading {
             : "这是扫描图的候选文字，大小写、上下标和分式结构请以原图为准。"
         return MathReadingResult(sourceText: text ?? "圈选的扫描公式", latex: nil, unicode: nil,
                                  explanation: explanation, status: .needsReview, ast: nil)
+    }
+
+    private static func isFractionRow(_ text: String) -> Bool {
+        text.range(of: #"^[+−-]?[0-9]{1,12}(\.[0-9]{1,8})?$"#, options: .regularExpression) != nil
+    }
+
+    private static func recognizeFractionRow(_ image: CGImage) -> String? {
+        let width = image.width
+        let height = image.height
+        let margin = max(6, height / 4)
+        guard let context = CGContext(data: nil, width: width + 2 * margin, height: height + 2 * margin,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        context.draw(image, in: CGRect(x: margin, y: margin, width: width, height: height))
+        guard let padded = context.makeImage() else { return nil }
+
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["en-US"]
+        guard (try? VNImageRequestHandler(cgImage: padded).perform([request])) != nil,
+              let lines = request.results, lines.count == 1, let line = lines.first,
+              let first = line.topCandidates(1).first, first.confidence >= 0.75 else { return nil }
+        let surface = first.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Require the observation to cover the crop, including a possible leading sign.
+        guard line.boundingBox.width * CGFloat(context.width) >= CGFloat(width) * 0.78,
+              isFractionRow(surface) else { return nil }
+        return surface.replacingOccurrences(of: "−", with: "-")
+    }
+
+    /// Finds one isolated full-width fraction bar and two bands of ink.
+    /// The strict bounds reject nearby text, multi-line equations and nested bars.
+    static func stackedFractionRows(in image: CGImage) -> (numerator: CGImage, denominator: CGImage)? {
+        let scale = min(1, 540 / CGFloat(max(image.width, image.height)))
+        let width = Int(CGFloat(image.width) * scale)
+        let height = Int(CGFloat(image.height) * scale)
+        guard min(width, height) >= 24 else { return nil }
+        var gray = [UInt8](repeating: 255, count: width * height)
+        return gray.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            func ink(in rows: Range<Int>) -> CGRect {
+                var minX = width, minY = height, maxX = -1, maxY = -1
+                for y in rows {
+                    for x in 0..<width where bytes[y * width + x] < 150 {
+                        minX = min(minX, x)
+                        maxX = max(maxX, x)
+                        minY = min(minY, y)
+                        maxY = max(maxY, y)
+                    }
+                }
+                guard maxX >= minX, maxY >= minY else { return .null }
+                return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+            }
+            let content = ink(in: 0..<height)
+            guard content.width >= 18, content.height >= 24, content.width <= content.height * 2.8 else { return nil }
+            let firstY = Int(content.minY)
+            let lastY = Int(content.maxY)
+            var barRows: [Int] = []
+            let minimumRun = max(15, Int(content.width * 0.83))
+            for y in firstY..<lastY {
+                var run = 0
+                for x in 0..<width {
+                    run = bytes[y * width + x] < 150 ? run + 1 : 0
+                    if run >= minimumRun {
+                        barRows.append(y)
+                        break
+                    }
+                }
+            }
+            guard let barTop = barRows.first, let barBottom = barRows.last,
+                  barBottom - barTop + 1 == barRows.count,
+                  barRows.count <= max(4, Int(content.height * 0.12)),
+                  (content.height * 0.25...content.height * 0.75).contains(CGFloat(barTop - firstY))
+            else { return nil }
+            let bar = ink(in: barTop..<(barBottom + 1))
+            let numerator = ink(in: firstY..<barTop)
+            let denominator = ink(in: (barBottom + 1)..<lastY)
+            let tolerance = max(2, bar.width * 0.07)
+            guard [numerator, denominator].allSatisfy({
+                $0.height >= 7 && $0.width >= 4
+                    && $0.minX >= bar.minX - tolerance && $0.maxX <= bar.maxX + tolerance
+                    && abs($0.midX - bar.midX) <= bar.width * 0.18
+            }),
+            CGFloat(barTop) - numerator.maxY >= 2, denominator.minY - CGFloat(barBottom) >= 3,
+            let upright = context.makeImage(),
+            let top = upright.cropping(to: numerator), let bottom = upright.cropping(to: denominator)
+            else { return nil }
+            return (top, bottom)
+        }
     }
 
     private static func visibleInkHeight(_ image: CGImage) -> CGFloat {
