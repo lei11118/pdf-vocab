@@ -645,7 +645,8 @@ extension ReaderRouteUITests {
 
     @objc func testPDFScrollsWithSidebarSearchOpenInBothModes() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["--human-reading-audit", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchArguments = ["--human-reading-audit", "--human-reading-audit-viewport-only",
+                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         let document = app.buttons.containing(.staticText, identifier: "Human-reading-audit-text").firstMatch
         XCTAssertTrue(document.waitForExistence(timeout: 20))

@@ -2090,6 +2090,21 @@ final class ReaderCoordinator: NSObject {
         guard let pdfView, let page = pdfView.currentPage else { return "{}" }
         let pageIndex = currentPageIndexFor(page: page)
         guard pageIndex >= 0 else { return "{}" }
+        var snapshot: [String: Any] = [
+            "page": pageIndex,
+            "scale": Double(pdfView.scaleFactor),
+            "scrollY": Double(pdfScrollView(pdfView)?.contentOffset.y ?? 0),
+            "selectedText": selectionText
+        ]
+        func encode() -> String {
+            guard JSONSerialization.isValidJSONObject(snapshot),
+                  let data = try? JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys]),
+                  let json = String(data: data, encoding: .utf8) else { return "{}" }
+            return json
+        }
+        if ProcessInfo.processInfo.arguments.contains("--human-reading-audit-viewport-only") {
+            return encode()
+        }
         let pageBounds = page.bounds(for: .mediaBox)
         var wordPoints: [[String: Any]] = []
         var nativeWordRects: [(text: String, rect: CGRect)] = []
@@ -2194,21 +2209,12 @@ final class ReaderCoordinator: NSObject {
         } else {
             mathGlyphPoints = []
         }
-        let snapshot: [String: Any] = [
-            "page": pageIndex,
-            "scale": Double(pdfView.scaleFactor),
-            "scrollY": Double(pdfScrollView(pdfView)?.contentOffset.y ?? 0),
-            "selectedText": selectionText,
-            "wordPoints": wordPoints,
-            "mathGlyphPoints": mathGlyphPoints,
-            "linePoints": linePoints,
-            "linkPoints": linkPoints,
-            "handlePoints": [handleEntry(startHandle), handleEntry(endHandle)].compactMap { $0 }
-        ]
-        guard JSONSerialization.isValidJSONObject(snapshot),
-              let data = try? JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys]),
-              let json = String(data: data, encoding: .utf8) else { return "{}" }
-        return json
+        snapshot["wordPoints"] = wordPoints
+        snapshot["mathGlyphPoints"] = mathGlyphPoints
+        snapshot["linePoints"] = linePoints
+        snapshot["linkPoints"] = linkPoints
+        snapshot["handlePoints"] = [handleEntry(startHandle), handleEntry(endHandle)].compactMap { $0 }
+        return encode()
     }
     #endif
 
