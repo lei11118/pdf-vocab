@@ -81,8 +81,13 @@ struct MathMeaningCard: View {
     @ScaledMetric(relativeTo: .title2) private var formulaFontSize: CGFloat = 24
 
     private var isParsed: Bool { result.status == .parsedText }
+    private var renderableLatex: String? {
+        guard isParsed || result.status == .parsedOCR,
+              let latex = result.latex, !latex.isEmpty else { return nil }
+        return latex
+    }
     private var showsSourceTextAfterFormula: Bool {
-        sourceImage != nil && isParsed && !(result.latex ?? "").isEmpty
+        sourceImage != nil && renderableLatex != nil
     }
 
     private var sourceText: some View {
@@ -141,7 +146,7 @@ struct MathMeaningCard: View {
                     if !showsSourceTextAfterFormula { sourceText }
                 }
 
-                if let latex = result.latex, !latex.isEmpty, isParsed || result.status == .parsedOCR {
+                if let latex = renderableLatex {
                     VStack(alignment: .leading, spacing: DS.Space.xs) {
                         Text(result.status == .parsedOCR ? "候选排版" : "公式排版")
                             .font(DS.Fonts.caption)
