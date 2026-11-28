@@ -126,7 +126,8 @@ enum ScannedFormulaReading {
     static func recognize(in image: CGImage) -> Candidate? {
         guard !Task.isCancelled else { return nil }
         if let rows = stackedFractionRows(in: image) {
-            guard !Task.isCancelled, let numerator = recognizeFractionRow(rows.numerator),
+            guard !hasPrintedCancellation(in: image, rowBounds: [rows.numerator.bounds, rows.denominator.bounds]),
+                  !Task.isCancelled, let numerator = recognizeFractionRow(rows.numerator),
                   !Task.isCancelled, let denominator = recognizeFractionRow(rows.denominator) else { return .uncertain }
             return .fraction(numerator: numerator, denominator: denominator)
         }
@@ -249,6 +250,62 @@ enum ScannedFormulaReading {
         let glyphs = separatedGlyphs(in: row, text: visibleCharacters)
             ?? fractionGlyphs(in: padded, paddedBounds: paddedBounds, rowBounds: row.bounds, text: surface)
         return RecognizedRow(text: surface.replacingOccurrences(of: "−", with: "-"), bounds: row.bounds, glyphs: glyphs)
+    }
+
+    /// Colored slashes on conversion units are part of the printed equation.
+    /// Their geometry is checked on the color source, before grayscale OCR.
+    static func hasPrintedCancellation(in image: CGImage, rowBounds: [CGRect]) -> Bool {
+        let scale = min(1, 420 / CGFloat(max(image.width, image.height)))
+        let width = Int(CGFloat(image.width) * scale)
+        let height = Int(CGFloat(image.height) * scale)
+        guard width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        context.fill(rect)
+        context.draw(image, in: rect)
+        let stride = context.bytesPerRow
+        return withExtendedLifetime(context) {
+            rowBounds.contains { row in
+                let left = max(0, Int(row.minX * CGFloat(width)))
+                let right = min(width, Int(ceil(row.maxX * CGFloat(width))))
+                let top = max(0, Int((1 - row.maxY) * CGFloat(height)))
+                let bottom = min(height, Int(ceil((1 - row.minY) * CGFloat(height))))
+                guard right > left, bottom > top else { return false }
+                var count = 0.0, sumX = 0.0, sumY = 0.0, squaresX = 0.0, squaresY = 0.0, products = 0.0
+                var minX = right, maxX = left, minY = bottom, maxY = top
+                for y in top..<bottom {
+                    for x in left..<right {
+                        let offset = y * stride + 4 * x
+                        let red = Int(bytes[offset]), green = Int(bytes[offset + 1]), blue = Int(bytes[offset + 2])
+                        guard red >= 128, red - green >= 48, red - blue >= 20 else { continue }
+                        let dx = Double(x), dy = Double(y)
+                        count += 1
+                        sumX += dx
+                        sumY += dy
+                        squaresX += dx * dx
+                        squaresY += dy * dy
+                        products += dx * dy
+                        minX = min(minX, x)
+                        maxX = max(maxX, x)
+                        minY = min(minY, y)
+                        maxY = max(maxY, y)
+                    }
+                }
+                guard count >= 8, Double(maxX - minX) >= Double(right - left) * 0.25,
+                      Double(maxY - minY) >= Double(bottom - top) * 0.12 else { return false }
+                let spreadX = squaresX - sumX * sumX / count
+                let spreadY = squaresY - sumY * sumY / count
+                let covariance = products - sumX * sumY / count
+                guard spreadX > 0 else { return false }
+                let slope = abs(covariance / spreadX)
+                let error = sqrt(max(0, spreadY - covariance * covariance / spreadX) / count)
+                return (0.12...1.8).contains(slope) && error <= max(1.6, Double(bottom - top) * 0.06)
+            }
+        }
     }
 
     private static func grayscaleContext(for image: CGImage, width: Int, height: Int) -> CGContext? {

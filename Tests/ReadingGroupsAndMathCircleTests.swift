@@ -172,25 +172,44 @@ final class MathCircleTests: XCTestCase {
         let size = CGSize(width: 290, height: 158)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            UIColor.black.setFill()
-            context.fill(CGRect(x: 42, y: 76, width: 206, height: 3))
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: UIFont.monospacedSystemFont(ofSize: 43, weight: .regular), .foregroundColor: UIColor.black
-            ]
-            for (text, y) in [("120 s", 12.0), ("60 min", 92.0)] {
-                let value = text as NSString
-                let width = value.size(withAttributes: attributes).width
-                value.draw(at: CGPoint(x: (size.width - width) * 0.5, y: y), withAttributes: attributes)
+        func makeImage(cancelled: Bool) -> UIImage {
+            UIGraphicsImageRenderer(size: size, format: format).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                UIColor.black.setFill()
+                context.fill(CGRect(x: 42, y: 76, width: 206, height: 3))
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedSystemFont(ofSize: 43, weight: .regular), .foregroundColor: UIColor.black
+                ]
+                for (text, y) in [("120 s", 12.0), ("60 min", 92.0)] {
+                    let value = text as NSString
+                    let width = value.size(withAttributes: attributes).width
+                    value.draw(at: CGPoint(x: (size.width - width) * 0.5, y: y), withAttributes: attributes)
+                }
+                if cancelled {
+                    UIColor(red: 1, green: 0, blue: 0.53, alpha: 1).setStroke()
+                    context.cgContext.setLineWidth(2)
+                    context.cgContext.move(to: CGPoint(x: 143, y: 132))
+                    context.cgContext.addLine(to: CGPoint(x: 216, y: 109))
+                    context.cgContext.strokePath()
+                }
+
             }
         }
+        let image = makeImage(cancelled: false)
         let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: XCTUnwrap(image.cgImage)))
         let result = ScannedFormulaReading.readingResult(for: candidate)
         XCTAssertEqual(result.status, .parsedOCR)
         XCTAssertEqual(result.sourceText, "(120 s)/(60 min)")
         XCTAssertTrue(try XCTUnwrap(result.latex).contains(#"\mathrm"#))
+
+        let withCancellation = try XCTUnwrap(makeImage(cancelled: true).cgImage)
+        let markedRows = try XCTUnwrap(ScannedFormulaReading.stackedFractionRows(in: withCancellation))
+        XCTAssertTrue(ScannedFormulaReading.hasPrintedCancellation(in: withCancellation,
+                            rowBounds: [markedRows.numerator.bounds, markedRows.denominator.bounds]))
+        let uncertain = try XCTUnwrap(ScannedFormulaReading.recognize(in: withCancellation))
+        XCTAssertEqual(ScannedFormulaReading.readingResult(for: uncertain).status, .needsReview)
+        XCTAssertNil(ScannedFormulaReading.readingResult(for: uncertain).latex)
     }
 
     @MainActor
