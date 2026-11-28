@@ -462,25 +462,30 @@ enum AppleContextualTranslationAdapter {
 
     @MainActor
     static func translate(_ request: ContextualTranslationRequest,
-                          using session: TranslationSession) async throws -> ContextualTranslationCandidate {
+                          using session: TranslationSession,
+                          cancelOwnedSession: Bool = false) async throws -> ContextualTranslationCandidate {
         let source = StandaloneSentenceTranslationCache.sourceLanguageIdentifier
         let target = StandaloneSentenceTranslationCache.targetLanguageIdentifier
-        return try await ContextualTranslationService.shared.translate(
-            request,
-            sourceLanguageIdentifier: source,
-            targetLanguageIdentifier: target,
-            backendVersion: backendVersion,
-            using: makeTranslator(using: session, sourceLanguageIdentifier: source, targetLanguageIdentifier: target)
-        )
+        let reference = TranslationSessionReference(session: session)
+        let translator = makeTranslator(using: reference, sourceLanguageIdentifier: source, targetLanguageIdentifier: target)
+        return try await withTaskCancellationHandler {
+            try await ContextualTranslationService.shared.translate(
+                request, sourceLanguageIdentifier: source, targetLanguageIdentifier: target,
+                backendVersion: backendVersion, using: translator
+            )
+        } onCancel: {
+            // SwiftUI owns its foreground session. A standalone prefetch
+            // session belongs to the cancelled task and can be stopped here.
+            if cancelOwnedSession { Task { @MainActor in reference.cancel() } }
+        }
     }
 
     @MainActor
-    static func makeTranslator(using session: TranslationSession,
-                               sourceLanguageIdentifier: String,
-                               targetLanguageIdentifier: String) -> ContextualTranslationService.Translator {
+    private static func makeTranslator(using reference: TranslationSessionReference,
+                                       sourceLanguageIdentifier: String,
+                                       targetLanguageIdentifier: String) -> ContextualTranslationService.Translator {
         let configuredSourceLanguageIdentifier = sourceLanguageIdentifier
         let configuredTargetLanguageIdentifier = targetLanguageIdentifier
-        let reference = TranslationSessionReference(session: session)
         return { _, attributedSource, requestedSourceLanguageIdentifier, requestedTargetLanguageIdentifier in
             try Task.checkCancellation()
             guard requestedSourceLanguageIdentifier == configuredSourceLanguageIdentifier,
@@ -500,6 +505,8 @@ enum AppleContextualTranslationAdapter {
         init(session: TranslationSession) {
             self.session = session
         }
+
+        func cancel() { session.cancel() }
 
         func translate(_ attributedSource: AttributedString) async throws -> ContextualTranslationPayload {
             let response = try await session.translate(attributedSource)

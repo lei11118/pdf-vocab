@@ -3739,15 +3739,26 @@ final class ReaderCoordinator: NSObject {
 
     func toggleReadingSpeech() { SpeechService.shared.pauseOrContinue(owner: speechOwner) }
 
-    func visibleTranslationSelections() -> [ContextualSelection] {
+    @MainActor
+    func visibleTranslationSelections() async -> [ContextualSelection] {
         guard let pdfView, contextReadingEnabled, !markMode else { return [] }
         let view = pdfView.bounds.inset(by: pdfView.safeAreaInsets)
         guard SelectionGeometry.isValid(view) else { return [] }
+        let page = pdfView.currentPage
+        let scale = pdfView.scaleFactor
+        let scrollView = pdfScrollView(pdfView)
+        let offset = scrollView?.contentOffset
         var selections: [ContextualSelection] = []
         let yRatios: [CGFloat] = [0.40, 0.25, 0.55, 0.70]
         let xRatios: [CGFloat] = [0.38, 0.62]
         for y in yRatios {
             for x in xRatios {
+                // PDFKit geometry is main-thread only. Yield the run loop so
+                // touch and scroll can cancel between these idle probes.
+                do { try await Task.sleep(for: .milliseconds(1)) } catch { return [] }
+                guard self.pdfView === pdfView, contextReadingEnabled, !markMode,
+                      pdfView.currentPage === page, pdfView.scaleFactor == scale,
+                      scrollView?.contentOffset == offset else { return [] }
                 let point = CGPoint(x: view.minX + view.width * x, y: view.minY + view.height * y)
                 guard let hit = pageHit(point) else { continue }
                 let contextual: ContextualSelection?

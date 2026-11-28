@@ -137,6 +137,7 @@ jobs:
               -only-testing:PdfVocabTests/InteractionPolishTests/testSingleTapNeverSelectsWordsButDoubleTapStillSelectsPunctuation
               -only-testing:PdfVocabTests/InteractionPolishTests/testContextModeCoordinatorRoutesWordAndWholeTokenDragToSymbol
               -only-testing:PdfVocabTests/InteractionPolishTests/testHoverBubbleHostsLongContextAndDictionaryInOneScrollableSurface
+              -only-testing:PdfVocabTests/InteractionPolishTests/testTranslationPrefetchStopsSamplingWhenCancelledMidViewport
               -only-testing:ReaderRouteUITests/ReaderRouteUITests/testPDFScrollsWithSidebarSearchOpenInBothModes
               -only-testing:ReaderRouteUITests/ReaderRouteUITests/testResizeAcrossCapsuleThresholdAndKeepArcAnchoredWithSelectionBarOpen
               -only-testing:ReaderRouteUITests/ReaderRouteUITests/testSchrodingerCircleShowsOriginalAndExactEquationThenSelectsDerivative

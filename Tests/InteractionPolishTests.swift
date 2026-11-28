@@ -8,6 +8,24 @@ import PencilKit
 
 @MainActor
 final class InteractionPolishTests:XCTestCase {
+    func testTranslationPrefetchStopsSamplingWhenCancelledMidViewport() async {
+        let view = PrefetchProbeView(frame: CGRect(x: 0, y: 0, width: 900, height: 1100))
+        let coordinator = ReaderCoordinator(onPageChanged: { _ in }, onSelectionInfo: { _ in })
+        coordinator.pdfView = view
+        coordinator.contextReadingEnabled = true
+
+        _ = await coordinator.visibleTranslationSelections()
+        XCTAssertEqual(view.probes, 8)
+
+        view.probes = 0
+        let task = Task { await coordinator.visibleTranslationSelections() }
+        view.onProbe = { task.cancel() }
+        let selections = await task.value
+        view.onProbe = nil
+        XCTAssertTrue(selections.isEmpty)
+        XCTAssertEqual(view.probes, 1)
+    }
+
     func testInkUndoRestoresOriginalStackingOrderAroundPeerAdditions() {
         func stroke(_ x: Double) -> InkStroke {
             InkStroke(kind:.pen,r:0,g:0,b:0,a:1,points:[InkPoint(x:x,y:10,width:2)])
@@ -1347,6 +1365,20 @@ final class InteractionPolishTests:XCTestCase {
         [root] + root.subviews.flatMap { descendantViews(of:$0) }
     }
 
+}
+
+@MainActor
+private final class PrefetchProbeView: PDFView {
+    var probes = 0
+    var onProbe: (() -> Void)?
+
+    override func page(for point: CGPoint, nearest: Bool) -> PDFPage? {
+        if !nearest {
+            probes += 1
+            onProbe?()
+        }
+        return nil
+    }
 }
 
 @MainActor

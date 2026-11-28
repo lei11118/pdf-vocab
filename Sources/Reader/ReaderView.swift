@@ -165,6 +165,7 @@ struct ReaderView: View {
                 UserDefaults.standard.set(on, forKey: "readerMarkMode")
                 DiagLog.log("reader: markMode=\(on) saved")
                 if on {
+                    translationPrefetch?.cancel()
                     cancelPendingOCRCharacterRefinement()
                     if formulaCircleActive { setFormulaCircle(false) }
                 }
@@ -1195,7 +1196,10 @@ struct ReaderView: View {
                                               contextualSelection: contextual,
                                               at: point)
                     },
-                    onHoverEnd: { wordInteraction.clear() },
+                    onHoverEnd: {
+                        wordInteraction.clear()
+                        scheduleTranslationPrefetch()
+                    },
                     markMode: markMode,
                     onFormulaCircleOutcome: { message in
                         formulaCircleMessage = message
@@ -1343,6 +1347,7 @@ struct ReaderView: View {
             currentSelectionInfo = nil
             cardContent = nil
             translationRequest = nil
+            scheduleTranslationPrefetch()
             return
         }
         let contextual = info.contextual
@@ -1415,8 +1420,7 @@ struct ReaderView: View {
 
     private func scheduleTranslationPrefetch() {
         translationPrefetch?.cancel()
-        guard contextReadingEnabled, scenePhase == .active, !markMode, !formulaCircleActive,
-              cardContent == nil, wordInteraction.preview == nil else { return }
+        guard readerIsIdleForTranslation else { return }
         let modelID = translationModelID
         let backend = translationBackend
         translationPrefetch = Task(priority: .utility) { @MainActor in
@@ -1426,7 +1430,7 @@ struct ReaderView: View {
                 if #available(iOS 26.4, *) { await prefetchAppleTranslation() }
                 return
             }
-            guard let selections = readerHandle.coordinator?.visibleTranslationSelections() else { return }
+            guard let selections = await readerHandle.coordinator?.visibleTranslationSelections() else { return }
             var seen = Set<LocalTranslationInput>()
             for selection in selections {
                 guard canPrefetchTranslation, seen.count < 4 else { return }
@@ -1440,8 +1444,13 @@ struct ReaderView: View {
     }
 
     private var canPrefetchTranslation: Bool {
-        !Task.isCancelled && !ProcessInfo.processInfo.isLowPowerModeEnabled
+        !Task.isCancelled && readerIsIdleForTranslation && !ProcessInfo.processInfo.isLowPowerModeEnabled
             && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+    }
+
+    private var readerIsIdleForTranslation: Bool {
+        contextReadingEnabled && scenePhase == .active && !markMode && !formulaCircleActive
+            && !capturing && arcAnchor == nil && cardContent == nil && !wordInteraction.isHovering
     }
 
     @available(iOS 26.4, *)
@@ -1450,7 +1459,7 @@ struct ReaderView: View {
         let target = Locale.Language(identifier: StandaloneSentenceTranslationCache.targetLanguageIdentifier)
         guard await LanguageAvailability().status(from: source, to: target) == .installed,
               canPrefetchTranslation,
-              let selections = readerHandle.coordinator?.visibleTranslationSelections() else { return }
+              let selections = await readerHandle.coordinator?.visibleTranslationSelections() else { return }
         let session = TranslationSession(installedSource: source, target: target)
         var requests: [ContextualTranslationRequest] = []
         for selection in selections {
@@ -1458,7 +1467,7 @@ struct ReaderView: View {
             guard let request = try? ContextualTranslationRequest.make(for: selection),
                   !requests.contains(request) else { continue }
             requests.append(request)
-            _ = try? await AppleContextualTranslationAdapter.translate(request, using: session)
+            _ = try? await AppleContextualTranslationAdapter.translate(request, using: session, cancelOwnedSession: true)
         }
     }
 
