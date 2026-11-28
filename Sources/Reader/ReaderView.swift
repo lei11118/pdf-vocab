@@ -129,6 +129,11 @@ struct ReaderView: View {
                     translationRequest = nil
                 }
             }
+            .task {
+                await Task.detached(priority: .utility) {
+                    _ = DictionaryStore.shared.isAvailable
+                }.value
+            }
             .task(id: contextReadingEnabled) {
                 guard contextReadingEnabled else { return }
                 _ = await Task.detached(priority: .utility) { EnglishReadingTagger.bundled != nil }.value

@@ -1189,6 +1189,7 @@ final class ReaderCoordinator: NSObject {
         }
         formulaScanTask?.cancel()
         onFormulaCircleOutcome?("正在识别扫描公式…")
+        let started = ProcessInfo.processInfo.systemUptime
         formulaScanTask = Task { @MainActor [weak self, weak page] in
             let worker = Task.detached(priority: .userInitiated) {
                 ScannedFormulaReading.recognize(in: bitmap)
@@ -1199,6 +1200,9 @@ final class ReaderCoordinator: NSObject {
                 worker.cancel()
             }
             guard !Task.isCancelled, let self, let page, self.formulaCircleActive else { return }
+            let elapsed = (ProcessInfo.processInfo.systemUptime - started) * 1_000
+            DiagLog.log(String(format: "formula.scan pixels=%dx%d ms=%.1f",
+                               bitmap.width, bitmap.height, elapsed))
             self.formulaScanTask = nil
             guard let candidate else {
                 self.onFormulaCircleOutcome?("圈内没有可识别的公式。")

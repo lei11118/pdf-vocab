@@ -55,10 +55,20 @@ struct WordPreview {
         request = Task { @MainActor [weak self] in
             if hover { try? await Task.sleep(nanoseconds:ToolArcConfig.hoverDelay) }
             guard !Task.isCancelled else { return }
-            let detail = await Task.detached(priority:.utility) {
-                WordInteraction.detail(query, contextualSelection: contextualSelection)
-            }.value
+            let started = ProcessInfo.processInfo.systemUptime
+            let worker = Task.detached(priority: .userInitiated) {
+                guard !Task.isCancelled else { return nil as String? }
+                return WordInteraction.detail(query, contextualSelection: contextualSelection)
+            }
+            let detail = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
             guard !Task.isCancelled,let self,self.generation == token else { return }
+            let elapsed = (ProcessInfo.processInfo.systemUptime - started) * 1_000
+            DiagLog.log(String(format: "lookup.preview surface=%@ found=%d ms=%.1f",
+                               hover ? "hover" : "selection", detail == nil ? 0 : 1, elapsed))
             self.preview = WordPreview(term:term,
                                        detail:detail ?? "词库未收录",
                                        point:self.latestPoint,
