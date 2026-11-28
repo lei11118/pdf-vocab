@@ -141,6 +141,33 @@ final class MathCircleTests: XCTestCase {
     }
 
     @MainActor
+    func testOpenStaxPrintedFractionRetainsItsValuesWhenRasterized() throws {
+        guard let url = Bundle(for: Self.self).url(forResource: "OpenStax-CalculusVolume1-OP", withExtension: "pdf") else {
+            throw XCTSkip("The reader-tools workflow fetches the original PDF.")
+        }
+        let document = try XCTUnwrap(PDFDocument(url: url))
+        let page = try XCTUnwrap(document.page(at: 20)?.pageRef)
+        let crop = CGRect(x: 363.95, y: 672, width: 6.1, height: 23.2)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 10
+        let image = UIGraphicsImageRenderer(size: crop.size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: crop.size))
+            context.cgContext.translateBy(x: -crop.minX, y: crop.maxY)
+            context.cgContext.scaleBy(x: 1, y: -1)
+            context.cgContext.drawPDFPage(page)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "OpenStax-rasterized-two-thirds"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let source = try XCTUnwrap(image.cgImage)
+        XCTAssertNotNil(ScannedFormulaReading.stackedFractionRows(in: source))
+        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: source))
+        XCTAssertEqual(ScannedFormulaReading.readingResult(for: candidate).latex, #"\frac{2}{3}"#)
+    }
+
+    @MainActor
     func testRasterFixtureHasAnImageAndNoVisibleNativeGlyphs() throws {
         let document = try XCTUnwrap(PDFDocument(data: HumanReadingAuditFixture.scanPDF()))
         let page = try XCTUnwrap(document.page(at: 0))
