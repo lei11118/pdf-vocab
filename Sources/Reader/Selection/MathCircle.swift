@@ -154,14 +154,32 @@ enum ScannedFormulaReading {
         guard inkHeight > 0 else { return nil }
         guard inkHeight <= max(1.45 * line.boundingBox.height, line.boundingBox.height + 0.12)
         else { return .uncertain }
-        var text = best.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = best.string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .uncertain }
+        return alignedSingleLine(text, image: image, observationBounds: line.boundingBox)
+    }
+
+    static func alignedSingleLine(_ recognizedText: String, image: CGImage, observationBounds: CGRect) -> Candidate {
+        var text = recognizedText
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
         let visible = text.filter { !$0.isWhitespace }
         let ink = visible.count <= 120 ? separatedInkBounds(in: FractionRowImage(image: image, bounds: unit), minimumGap: 1) : []
         var glyphs: [RecognizedRow.Glyph] = []
         if ink.count == visible.count {
             glyphs = zip(visible, ink).map { .init(text: String($0.0), bounds: $0.1) }
+            if let baseline = ScanBaseline(glyphs: glyphs), text.contains("*") {
+                var characters = Array(text)
+                let offsets = characters.indices.filter { !characters[$0].isWhitespace }
+                for index in glyphs.indices.dropFirst() where glyphs[index].text == "*" {
+                    let box = ink[index]
+                    guard baseline.acceptsBase(glyphs[index - 1]), baseline.raised(box, after: ink[index - 1]),
+                          box.height >= baseline.height * 0.37 else { continue }
+                    guard !Task.isCancelled, let digit = readIsolatedDigit(in: image, bounds: box) else { return .uncertain }
+                    characters[offsets[index]] = digit
+                    glyphs[index] = .init(text: String(digit), bounds: box)
+                }
+                text = String(characters)
+            }
         } else if ink.count == visible.count + 1,
                   let position = omittedScriptPosition(text: visible, ink: ink) {
             guard !Task.isCancelled, let symbol = readIsolatedDigit(in: image, bounds: ink[position]) else { return .uncertain }
@@ -173,7 +191,7 @@ enum ScannedFormulaReading {
         }
         let relationText = restoreApproximateRelations(in: text, image: image, glyphs: &glyphs)
         let surface = restoreRaisedNumbers(in: relationText, glyphs: glyphs)
-        let bounds = glyphs.reduce(line.boundingBox) { $0.union($1.bounds) }
+        let bounds = glyphs.reduce(observationBounds) { $0.union($1.bounds) }
         return .oneLine(RecognizedRow(text: surface, bounds: bounds, glyphs: glyphs))
     }
 
@@ -220,7 +238,11 @@ enum ScannedFormulaReading {
     }
 
     private static func readIsolatedDigit(in image: CGImage, bounds: CGRect) -> Character? {
-        guard let crop = bitmapCrop(image, bounds: bounds), let digit = recognizeFractionRow(.init(image: crop, bounds: bounds)),
+        guard let crop = bitmapCrop(image, bounds: bounds) else { return nil }
+        let scale = min(4, max(1, 44 / CGFloat(crop.height)))
+        let sample = grayscaleContext(for: crop, width: Int(CGFloat(crop.width) * scale),
+                                      height: Int(CGFloat(crop.height) * scale))?.makeImage() ?? crop
+        guard let digit = recognizeFractionRow(.init(image: sample, bounds: bounds)),
               digit.text.count == 1, let character = digit.text.first, "0123456789".contains(character) else { return nil }
         return character
     }

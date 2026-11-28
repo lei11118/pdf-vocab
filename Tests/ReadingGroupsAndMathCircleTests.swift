@@ -246,6 +246,11 @@ final class MathCircleTests: XCTestCase {
             crop: CGRect(x: 0, y: 0, width: 1, height: 1), rows: [line], permitsWholeRow: false))
         XCTAssertTrue(detail.isGlyph)
         XCTAssertTrue(["2", "²"].contains(try XCTUnwrap(detail.readingResult?.sourceText)))
+
+        let bitmap = try XCTUnwrap(image.cgImage)
+        let misread = ScannedFormulaReading.alignedSingleLine("100 = 10*", image: bitmap,
+                                                             observationBounds: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertTrue(try XCTUnwrap(ScannedFormulaReading.readingResult(for: misread).latex).contains("^{2}"))
     }
 
     @MainActor
