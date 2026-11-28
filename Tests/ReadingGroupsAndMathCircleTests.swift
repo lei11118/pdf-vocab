@@ -168,6 +168,57 @@ final class MathCircleTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(result.latex).contains(#"\mathrm"#))
     }
 
+    func testScanRestoresSignedExponentOnlyWhenInkIsRaised() throws {
+        let text = "2.35 × 10 −9 s ≈ 2.35 ns"
+        let characters = text.filter { !$0.isWhitespace }
+        func glyphs(raised: Bool) -> [ScannedFormulaReading.RecognizedRow.Glyph] {
+            characters.enumerated().map { index, character in
+                let script = raised && (7...8).contains(index)
+                let y: CGFloat = script ? (character == "−" ? 31 : 23) : 8
+                let height: CGFloat = script ? (character == "−" ? 3 : 15) : 24
+                return .init(text: String(character), bounds: CGRect(x: index * 13, y: Int(y), width: 10, height: Int(height)))
+            }
+        }
+        XCTAssertEqual(ScannedFormulaReading.restoreRaisedNumbers(in: text, glyphs: glyphs(raised: false)), text)
+        let restored = ScannedFormulaReading.restoreRaisedNumbers(in: text, glyphs: glyphs(raised: true))
+        XCTAssertEqual(restored, "2.35 × 10⁻⁹ s ≈ 2.35 ns")
+        let parsed = try XCTUnwrap(MathReadingService.resolve(restored))
+        XCTAssertTrue(try XCTUnwrap(parsed.latex).contains("^{-9}"))
+        XCTAssertTrue(try XCTUnwrap(parsed.latex).contains(#"\approx"#))
+    }
+
+    @MainActor
+    func testScannedEquationPreservesNonBaselineDigitAndItsHitTarget() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 280, height: 85)
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            let main: [NSAttributedString.Key: Any] = [.font: UIFont.monospacedSystemFont(ofSize: 40, weight: .regular),
+                                                        .foregroundColor: UIColor.black]
+            let raised: [NSAttributedString.Key: Any] = [.font: UIFont.monospacedSystemFont(ofSize: 25, weight: .regular),
+                                                          .foregroundColor: UIColor.black]
+            let baseline = "100 = 10" as NSString
+            baseline.draw(at: CGPoint(x: 22, y: 24), withAttributes: main)
+            ("2" as NSString).draw(at: CGPoint(x: 22 + baseline.size(withAttributes: main).width - 5, y: 15), withAttributes: raised)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "scanned-equation-raised-digit"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: XCTUnwrap(image.cgImage)))
+        let result = ScannedFormulaReading.readingResult(for: candidate)
+        XCTAssertEqual(result.status, .parsedOCR)
+        XCTAssertTrue(try XCTUnwrap(result.latex).contains("^{2}"), result.sourceText)
+        guard case .oneLine(let line) = candidate else { return XCTFail("Expected a single equation") }
+        let glyph = try XCTUnwrap(line.glyphs.last)
+        let detail = try XCTUnwrap(ReaderCoordinator.scannedFractionDetail(at: CGPoint(x: glyph.bounds.midX, y: glyph.bounds.midY),
+            crop: CGRect(x: 0, y: 0, width: 1, height: 1), rows: [line], permitsWholeRow: false))
+        XCTAssertTrue(detail.isGlyph)
+        XCTAssertTrue(["2", "²"].contains(try XCTUnwrap(detail.readingResult?.sourceText)))
+    }
+
     @MainActor
     func testScannedFractionReadsUnitConversionFromPixels() throws {
         let size = CGSize(width: 290, height: 158)

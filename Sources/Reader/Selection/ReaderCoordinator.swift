@@ -1216,11 +1216,26 @@ final class ReaderCoordinator: NSObject {
                 return
             }
             let result = ScannedFormulaReading.readingResult(for: candidate)
-            if result.status == .parsedOCR, case let .fraction(numerator, denominator) = candidate {
+            if result.status == .parsedOCR {
+                let rows: [ScannedFormulaReading.RecognizedRow]
+                let permitsWholeRow: Bool
+                switch candidate {
+                case .fraction(let numerator, let denominator):
+                    rows = [numerator, denominator]
+                    permitsWholeRow = true
+                case .oneLine(let line) where !line.glyphs.isEmpty:
+                    rows = [line]
+                    permitsWholeRow = false
+                default:
+                    rows = []
+                    permitsWholeRow = false
+                }
                 let whole = FormulaCircleDetail(region: crop, result: result)
-                self.activeFormulaSelection = ActiveFormulaSelection(page: page, whole: whole, originalCrop: image, detailAt: { point in
-                    Self.scannedFractionDetail(at: point, crop: crop, rows: [numerator, denominator])
-                }, selectedRegion: crop)
+                if !rows.isEmpty {
+                    self.activeFormulaSelection = ActiveFormulaSelection(page: page, whole: whole, originalCrop: image, detailAt: { point in
+                        Self.scannedFractionDetail(at: point, crop: crop, rows: rows, permitsWholeRow: permitsWholeRow)
+                    }, selectedRegion: crop)
+                }
             }
             self.presentFormulaCrop(result, image: image, on: page, region: crop)
 
@@ -1228,7 +1243,8 @@ final class ReaderCoordinator: NSObject {
     }
 
     static func scannedFractionDetail(at point: CGPoint, crop: CGRect,
-                                      rows: [ScannedFormulaReading.RecognizedRow]) -> FormulaCircleDetail? {
+                                      rows: [ScannedFormulaReading.RecognizedRow],
+                                      permitsWholeRow: Bool = true) -> FormulaCircleDetail? {
         func pageRect(_ normalized: CGRect) -> CGRect {
             CGRect(x: crop.minX + normalized.minX * crop.width, y: crop.minY + normalized.minY * crop.height,
                    width: normalized.width * crop.width, height: normalized.height * crop.height)
@@ -1236,6 +1252,7 @@ final class ReaderCoordinator: NSObject {
         guard let row = rows.first(where: { pageRect($0.bounds).contains(point) }) else { return nil }
         let hits = row.glyphs.filter { pageRect($0.bounds).contains(point) }
         let glyph = hits.count == 1 ? hits.first : nil
+        guard glyph != nil || permitsWholeRow else { return nil }
         let text = glyph?.text ?? row.text
         let rect = pageRect(glyph?.bounds ?? row.bounds)
         let latex = glyph == nil ? ScannedFormulaReading.fractionRowLatex(text) : MathSymbolReading.detail(text).latex

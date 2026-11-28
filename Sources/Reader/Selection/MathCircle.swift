@@ -118,7 +118,7 @@ enum ScannedFormulaReading {
     }
 
     enum Candidate: Sendable {
-        case oneLine(String)
+        case oneLine(RecognizedRow)
         case fraction(numerator: RecognizedRow, denominator: RecognizedRow)
         case uncertain
     }
@@ -156,7 +156,63 @@ enum ScannedFormulaReading {
         else { return .uncertain }
         let text = best.string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .uncertain }
-        return .oneLine(text)
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let visible = text.filter { !$0.isWhitespace }
+        let glyphs = visible.count <= 120
+            ? separatedGlyphs(in: FractionRowImage(image: image, bounds: unit), text: visible,
+                              minimumGap: 1, allowSmallDigits: true) ?? []
+            : []
+        let surface = restoreRaisedNumbers(in: text, glyphs: glyphs)
+        let bounds = glyphs.reduce(line.boundingBox) { $0.union($1.bounds) }
+        return .oneLine(RecognizedRow(text: surface, bounds: bounds, glyphs: glyphs))
+    }
+
+    static func restoreRaisedNumbers(in text: String, glyphs: [RecognizedRow.Glyph]) -> String {
+        let characters = Array(text)
+        let offsets = characters.indices.filter { !characters[$0].isWhitespace }
+        guard offsets.count == glyphs.count, glyphs.count >= 4 else { return text }
+        let digits = "0123456789"
+        let superscript = Dictionary(uniqueKeysWithValues: zip("0123456789+-−", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻"))
+        let numbers = glyphs.filter { digits.contains($0.text) }
+        guard let largest = numbers.map(\.bounds.height).max(), largest > 0 else { return text }
+        let baselineDigits = numbers.filter { $0.bounds.height >= largest * 0.84 }
+        guard baselineDigits.count >= 2 else { return text }
+        let bottoms = baselineDigits.map(\.bounds.minY).sorted()
+        guard let bottom = bottoms.first, let top = bottoms.last, top - bottom <= largest * 0.15 else { return text }
+        let baseline = bottoms[bottoms.count / 2]
+
+        func raised(_ glyph: RecognizedRow.Glyph) -> Bool {
+            let box = glyph.bounds
+            return box.minY >= baseline + largest * 0.38 && box.midY >= baseline + largest * 0.67
+                && box.height <= largest * 0.82
+        }
+        var result = characters
+        var scriptSpaces = Set<Int>()
+        var index = 1
+        while index < glyphs.count {
+            let start = index
+            let base = glyphs[start - 1]
+            let baseCharacter = characters[offsets[start - 1]]
+            guard (baseCharacter.isLetter || baseCharacter.isNumber || ")]".contains(baseCharacter)),
+                  abs(base.bounds.minY - baseline) <= largest * 0.17,
+                  base.bounds.height >= largest * 0.72 else { index += 1; continue }
+            while index < glyphs.count, superscript[characters[offsets[index]]] != nil,
+                  raised(glyphs[index]),
+                  glyphs[index].bounds.minX - glyphs[index - 1].bounds.maxX <= largest * 0.47 {
+                index += 1
+            }
+            guard index > start else { index += 1; continue }
+            let group = (start..<index).map { characters[offsets[$0]] }
+            let number = group.first.map { "+-−".contains($0) } == true ? group.dropFirst() : group[...]
+            guard !number.isEmpty, number.count <= 4, number.allSatisfy({ digits.contains($0) }) else { continue }
+            for position in start..<index {
+                if let formatted = superscript[characters[offsets[position]]] {
+                    result[offsets[position]] = formatted
+                    scriptSpaces.formUnion((offsets[position - 1] + 1)..<offsets[position])
+                }
+            }
+        }
+        return String(result.indices.filter { !scriptSpaces.contains($0) }.map { result[$0] })
     }
 
     static func readingResult(for candidate: Candidate) -> MathReadingResult {
@@ -176,7 +232,8 @@ enum ScannedFormulaReading {
                     explanation: "已按原图中的横线分开识别分子和分母。请核对数字、符号和单位。",
                     status: .parsedOCR, ast: parsed.ast)
             }
-        case .oneLine(let line):
+        case .oneLine(let recognized):
+            let line = recognized.text
             text = line
             if let parsed = MathReadingService.resolve(line), parsed.status == .parsedText {
                 return MathReadingResult(sourceText: line, latex: parsed.latex, unicode: parsed.unicode,
@@ -338,9 +395,11 @@ enum ScannedFormulaReading {
         return context
     }
 
-    private static func separatedGlyphs(in row: FractionRowImage, text: String) -> [RecognizedRow.Glyph]? {
-        let width = row.image.width
-        let height = row.image.height
+    private static func separatedGlyphs(in row: FractionRowImage, text: String, minimumGap: Int = 2,
+                                        allowSmallDigits: Bool = false) -> [RecognizedRow.Glyph]? {
+        let scale = min(1, 960 / CGFloat(max(row.image.width, row.image.height)))
+        let width = Int(CGFloat(row.image.width) * scale)
+        let height = max(1, Int(CGFloat(row.image.height) * scale))
         guard let context = grayscaleContext(for: row.image, width: width, height: height),
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         return withExtendedLifetime(context) {
@@ -359,7 +418,7 @@ enum ScannedFormulaReading {
             guard spans.count == text.count,
                   spans.allSatisfy({ $0.count >= 2 }),
                   zip(spans, spans.dropFirst()).allSatisfy({ previous, next in
-                      next.lowerBound - previous.upperBound >= 2
+                      next.lowerBound - previous.upperBound >= minimumGap
                   }) else { return nil }
             let glyphs = zip(text, spans).compactMap { character, span -> RecognizedRow.Glyph? in
                 var top = height
@@ -368,7 +427,7 @@ enum ScannedFormulaReading {
                     top = min(top, y)
                     bottom = y + 1
                 }
-                if character.isNumber, bottom - top < max(5, Int(Double(height) * 0.44)) { return nil }
+                if !allowSmallDigits, character.isNumber, bottom - top < max(5, Int(Double(height) * 0.44)) { return nil }
                 let box = CGRect(x: row.bounds.minX + CGFloat(span.lowerBound) / CGFloat(width) * row.bounds.width,
                                  y: row.bounds.minY + (1 - CGFloat(bottom) / CGFloat(height)) * row.bounds.height,
                                  width: CGFloat(span.count) / CGFloat(width) * row.bounds.width,
