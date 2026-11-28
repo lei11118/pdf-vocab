@@ -61,6 +61,14 @@ final class LinkOutlinePolicyTests: XCTestCase {
         }
 
         XCTAssertGreaterThan(try verifyVisibleOutlines(), 160)
+        let image = UIGraphicsImageRenderer(size: view.bounds.size).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "openstax-index-all-link-outlines"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+
         page.rotation = 90
         view.autoScales = false
         view.scaleFactor *= 1.2

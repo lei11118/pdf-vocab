@@ -217,6 +217,8 @@ final class InteractionPolishTests:XCTestCase {
         let link = PDFAnnotation(bounds:CGRect(x:160,y:370,width:50,height:18),forType:.link,withProperties:nil)
         link.destination = PDFDestination(page:target,at:CGPoint(x:0,y:700))
         page.addAnnotation(link)
+        let highlight = PDFAnnotation(bounds: link.bounds, forType: .highlight, withProperties: nil)
+        page.addAnnotation(highlight)
         view.displayMode = .singlePage
         view.document = document
         view.scaleFactor = 1.5

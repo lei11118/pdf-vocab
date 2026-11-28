@@ -54,6 +54,13 @@ final class VocabPDFView: PDFView {
         annotation.type == "Link" || annotation.action != nil || annotation.destination != nil
     }
 
+    static func firstAnnotation(on page: PDFPage, at point: CGPoint,
+                                matching accepts: (PDFAnnotation) -> Bool) -> PDFAnnotation? {
+        guard page.annotation(at: point) != nil else { return nil }
+        // An existing highlight may overlap an actionable link or widget.
+        return page.annotations.first { $0.bounds.contains(point) && accepts($0) }
+    }
+
     private let linkOutline = CAShapeLayer()
 
     private struct VisiblePageFingerprint: Equatable {

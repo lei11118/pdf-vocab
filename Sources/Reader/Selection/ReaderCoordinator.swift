@@ -2476,7 +2476,9 @@ final class ReaderCoordinator: NSObject {
 
         if let page = pdfView.page(for: point, nearest: false) {
             let pagePoint = pdfView.convert(point, to: page)
-            if let link = page.annotations.first(where: { VocabPDFView.hasTapAction($0) && $0.type != "Widget" && $0.bounds.contains(pagePoint) }),
+            if let link = VocabPDFView.firstAnnotation(on: page, at: pagePoint, matching: {
+                $0.type != "Widget" && VocabPDFView.hasTapAction($0)
+            }),
                let view = pdfView as? VocabPDFView {
                 jumpGuardUntil = CFAbsoluteTimeGetCurrent() + 2
                 clearSelection()
@@ -2517,7 +2519,7 @@ final class ReaderCoordinator: NSObject {
     private func selectText(at viewPoint: CGPoint, source: String) -> Bool {
         guard let pdfView, let hit = pageHit(viewPoint) else { return false }
         let tolerance = min(8, 6 / max(pdfView.scaleFactor, 0.1))
-        let link = hit.page.annotations.contains { VocabPDFView.hasTapAction($0) && $0.bounds.contains(hit.point) }
+        let link = VocabPDFView.firstAnnotation(on: hit.page, at: hit.point, matching: VocabPDFView.hasTapAction) != nil
         let roundTrip = pdfView.convert(hit.point, from: hit.page)
         DiagLog.log(String(format: "selection.hit: source=%@ page=%d view=(%.1f,%.1f) pdf=(%.1f,%.1f) scale=%.3f roundTrip=%.3f link=%d",
             source, currentPageIndexFor(page: hit.page), viewPoint.x, viewPoint.y,
@@ -4228,7 +4230,7 @@ extension ReaderCoordinator: UIGestureRecognizerDelegate {
         if touch.view is InkEditingOverlay { return false }
         if gestureRecognizer === tapRef, let pdfView,
            let hit = pageHit(touch.location(in:pdfView)),
-           hit.page.annotations.contains(where: { $0.type == "Widget" && $0.bounds.contains(hit.point) }) {
+           VocabPDFView.firstAnnotation(on: hit.page, at: hit.point, matching: { $0.type == "Widget" }) != nil {
             return false // Preserve native form control activation on a short tap.
         }
         // A nearby handle's 44pt drag target must not swallow a new double/triple tap.
