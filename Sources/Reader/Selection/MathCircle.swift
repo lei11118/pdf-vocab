@@ -108,11 +108,13 @@ enum ScannedFormulaReading {
     }
 
     static func recognize(in image: CGImage) -> Candidate? {
+        guard !Task.isCancelled else { return nil }
         if let rows = stackedFractionRows(in: image) {
-            guard let numerator = recognizeFractionRow(rows.numerator),
-                  let denominator = recognizeFractionRow(rows.denominator) else { return .uncertain }
+            guard !Task.isCancelled, let numerator = recognizeFractionRow(rows.numerator),
+                  !Task.isCancelled, let denominator = recognizeFractionRow(rows.denominator) else { return .uncertain }
             return .fraction(numerator: numerator, denominator: denominator)
         }
+        guard !Task.isCancelled else { return nil }
         return recognizeSingleLine(in: image)
     }
 
