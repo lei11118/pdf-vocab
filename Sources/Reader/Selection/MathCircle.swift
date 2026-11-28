@@ -158,11 +158,12 @@ enum ScannedFormulaReading {
         guard !text.isEmpty else { return .uncertain }
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
         let visible = text.filter { !$0.isWhitespace }
-        let glyphs = visible.count <= 120
+        var glyphs = visible.count <= 120
             ? separatedGlyphs(in: FractionRowImage(image: image, bounds: unit), text: visible,
                               minimumGap: 1, allowSmallDigits: true) ?? []
             : []
-        let surface = restoreRaisedNumbers(in: text, glyphs: glyphs)
+        let relationText = restoreApproximateRelations(in: text, image: image, glyphs: &glyphs)
+        let surface = restoreRaisedNumbers(in: relationText, glyphs: glyphs)
         let bounds = glyphs.reduce(line.boundingBox) { $0.union($1.bounds) }
         return .oneLine(RecognizedRow(text: surface, bounds: bounds, glyphs: glyphs))
     }
@@ -214,6 +215,64 @@ enum ScannedFormulaReading {
             }
         }
         return String(result.indices.filter { !scriptSpaces.contains($0) }.map { result[$0] })
+    }
+
+    static func restoreApproximateRelations(in text: String, image: CGImage,
+                                            glyphs: inout [RecognizedRow.Glyph]) -> String {
+        guard text.contains("="), !glyphs.isEmpty else { return text }
+        var characters = Array(text)
+        let offsets = characters.indices.filter { !characters[$0].isWhitespace }
+        guard offsets.count == glyphs.count else { return text }
+        for index in glyphs.indices where glyphs[index].text == "=" {
+            let box = glyphs[index].bounds
+            let width = CGFloat(image.width), height = CGFloat(image.height)
+            let bitmap = CGRect(x: box.minX * width, y: (1 - box.maxY) * height,
+                                width: box.width * width, height: box.height * height).integral
+                .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+            guard let crop = image.cropping(to: bitmap), hasTwoMatchingWaves(in: crop) else { continue }
+            characters[offsets[index]] = "≈"
+            glyphs[index] = .init(text: "≈", bounds: box)
+        }
+        return String(characters)
+    }
+
+    private static func hasTwoMatchingWaves(in image: CGImage) -> Bool {
+        let scale = min(1, 96 / CGFloat(max(image.width, image.height)))
+        let width = Int(CGFloat(image.width) * scale), height = Int(CGFloat(image.height) * scale)
+        guard width >= 18, height >= 12,
+              let context = grayscaleContext(for: image, width: width, height: height),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        return withExtendedLifetime(context) {
+            var upper = [[Double]](repeating: [], count: 6)
+            var lower = upper
+            let stride = context.bytesPerRow
+            for x in 0..<width {
+                var starts: [Int] = [], ends: [Int] = []
+                var previous = false
+                for y in 0...height {
+                    let ink = y < height && bytes[y * stride + x] < 150
+                    if ink && !previous { starts.append(y) }
+                    if !ink && previous { ends.append(y - 1) }
+                    previous = ink
+                }
+                guard starts.count == 2 else { continue }
+                upper[x * 6 / width].append(Double(starts[0] + ends[0]) * 0.5)
+                lower[x * 6 / width].append(Double(starts[1] + ends[1]) * 0.5)
+            }
+            guard upper.allSatisfy({ $0.count >= 2 }), upper.reduce(0, { $0 + $1.count }) >= width * 3 / 4 else { return false }
+            let top = upper.map { $0.sorted()[$0.count / 2] }
+            let bottom = lower.map { $0.sorted()[$0.count / 2] }
+            let direction = top[4] >= top[1] ? 1.0 : -1.0
+            let size = Double(height)
+            func curves(_ row: [Double]) -> Bool {
+                direction * (row[0] - row[1]) >= size * 0.065
+                    && direction * (row[4] - row[1]) >= size * 0.16
+                    && direction * (row[4] - row[5]) >= size * 0.08
+            }
+            let spacing = zip(top, bottom).map { $0.1 - $0.0 }
+            return curves(top) && curves(bottom)
+                && (spacing.max() ?? 0) - (spacing.min() ?? 0) <= size * 0.14
+        }
     }
 
     static func readingResult(for candidate: Candidate) -> MathReadingResult {

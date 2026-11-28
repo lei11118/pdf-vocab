@@ -188,6 +188,35 @@ final class MathCircleTests: XCTestCase {
     }
 
     @MainActor
+    func testScannedApproximateSignRequiresTwoWaves() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 60, height: 46)
+        let bounds = CGRect(origin: .zero, size: size)
+        for (profile, expected) in [([11, 4, 8, 13, 16, 8], "≈"), ([4, 6, 8, 10, 12, 14], "=")] {
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                UIColor.white.setFill()
+                context.fill(bounds)
+                let drawing = context.cgContext
+                drawing.setStrokeColor(UIColor.black.cgColor)
+                drawing.setLineWidth(3)
+                for lineOffset in [0, 24] {
+                    drawing.move(to: CGPoint(x: 0, y: profile[0] + lineOffset))
+                    for (index, y) in profile.enumerated() {
+                        drawing.addLine(to: CGPoint(x: index * 10 + 5, y: y + lineOffset))
+                    }
+                    drawing.addLine(to: CGPoint(x: 60, y: profile[5] + lineOffset))
+                    drawing.strokePath()
+                }
+            }
+            var glyphs = [ScannedFormulaReading.RecognizedRow.Glyph(text: "=", bounds: CGRect(x: 0, y: 0, width: 1, height: 1))]
+            let corrected = ScannedFormulaReading.restoreApproximateRelations(in: "=", image: try XCTUnwrap(image.cgImage), glyphs: &glyphs)
+            XCTAssertEqual(corrected, expected)
+            XCTAssertEqual(glyphs.first?.text, expected)
+        }
+    }
+
+    @MainActor
     func testScannedEquationPreservesNonBaselineDigitAndItsHitTarget() throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
