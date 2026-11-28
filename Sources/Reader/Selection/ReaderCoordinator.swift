@@ -1175,7 +1175,14 @@ final class ReaderCoordinator: NSObject {
 
     private func recognizeScannedFormula(on page: PDFPage, circle: MathCircle, displayBox: PDFDisplayBox) {
         let crop = circle.bounds.intersection(page.bounds(for: displayBox))
-        guard let image = renderMathCrop(on: page, crop: crop, clippingTo: circle.path),
+        guard SelectionGeometry.isValid(crop) else {
+            onFormulaCircleOutcome?("请缩小圈选范围到单个公式。")
+            return
+        }
+        // PDF-point crops can be tiny even when a reader zooms in to circle
+        // them. Give the OCR glyphs enough pixels without enlarging wide regions.
+        let scale = max(2, min(12, 1_800 / max(crop.width, crop.height), 72 / min(crop.width, crop.height)))
+        guard let image = renderMathCrop(on: page, crop: crop, clippingTo: circle.path, scale: scale),
               let bitmap = image.cgImage else {
             onFormulaCircleOutcome?("请缩小圈选范围到单个公式。")
             return
@@ -3655,11 +3662,12 @@ final class ReaderCoordinator: NSObject {
         return renderMathCrop(on: page, crop: crop)
     }
 
-    private func renderMathCrop(on page: PDFPage, crop: CGRect, clippingTo outline: CGPath? = nil) -> UIImage? {
+    private func renderMathCrop(on page: PDFPage, crop: CGRect, clippingTo outline: CGPath? = nil,
+                                scale: CGFloat = 2) -> UIImage? {
         guard let pageRef = page.pageRef, SelectionGeometry.isValid(crop), crop.width <= 1_200, crop.height <= 600 else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.opaque = true
-        format.scale = 2
+        format.scale = scale
         return UIGraphicsImageRenderer(size: crop.size, format: format).image { renderer in
             let context = renderer.cgContext
             context.setFillColor(UIColor.white.cgColor)
