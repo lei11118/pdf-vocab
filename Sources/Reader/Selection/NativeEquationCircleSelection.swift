@@ -201,6 +201,7 @@ struct NativeEquationCircleSelection {
             pending.removeFirst()
             let text: String
             var bounds = first.rect
+            var glyphBaseline = first.baseline
             if ["⎛", "⎝", "⎞", "⎠"].contains(first.text) {
                 let isLeft = first.text == "⎛" || first.text == "⎝"
                 let isUpper = first.text == "⎛" || first.text == "⎞"
@@ -211,6 +212,7 @@ struct NativeEquationCircleSelection {
                       abs(next.rect.midY - first.rect.midY) <= fontHeight * 1.25 else { return nil }
                 pending.removeFirst()
                 bounds = bounds.union(next.rect)
+                glyphBaseline.y = baseline
                 text = isLeft ? "(" : ")"
             } else if abs(first.baseline.y - baseline) <= baselineTolerance {
                 text = first.text
@@ -236,7 +238,7 @@ struct NativeEquationCircleSelection {
                 }
                 text = String(positioned)
             }
-            output.append(.init(text: text, rect: bounds, baseline: first.baseline))
+            output.append(.init(text: text, rect: bounds, baseline: glyphBaseline))
         }
         return output
     }
