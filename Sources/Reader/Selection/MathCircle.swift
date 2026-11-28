@@ -163,7 +163,9 @@ enum ScannedFormulaReading {
         var text = recognizedText
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
         let visible = text.filter { !$0.isWhitespace }
-        let ink = visible.count <= 120 ? separatedInkBounds(in: FractionRowImage(image: image, bounds: unit), minimumGap: 1) : []
+        let ink = visible.count <= 120
+            ? separatedInkBounds(in: FractionRowImage(image: image, bounds: unit), minimumGap: 1, splitRaisedComponents: true)
+            : []
         var glyphs: [RecognizedRow.Glyph] = []
         if ink.count == visible.count {
             glyphs = zip(visible, ink).map { .init(text: String($0.0), bounds: $0.1) }
@@ -529,7 +531,8 @@ enum ScannedFormulaReading {
         return zip(text, bounds).map { .init(text: String($0.0), bounds: $0.1) }
     }
 
-    private static func separatedInkBounds(in row: FractionRowImage, minimumGap: Int) -> [CGRect] {
+    private static func separatedInkBounds(in row: FractionRowImage, minimumGap: Int,
+                                           splitRaisedComponents: Bool = false) -> [CGRect] {
         let scale = min(1, 960 / CGFloat(max(row.image.width, row.image.height)))
         let width = Int(CGFloat(row.image.width) * scale)
         let height = max(1, Int(CGFloat(row.image.height) * scale))
@@ -552,19 +555,64 @@ enum ScannedFormulaReading {
                   zip(spans, spans.dropFirst()).allSatisfy({ previous, next in
                       next.lowerBound - previous.upperBound >= minimumGap
                   }) else { return [] }
-            return spans.map { span in
+            return spans.flatMap { span -> [CGRect] in
                 var top = height
                 var bottom = 0
                 for y in 0..<height where span.contains(where: { bytes[y * stride + $0] < 150 }) {
                     top = min(top, y)
                     bottom = y + 1
                 }
-                return CGRect(x: row.bounds.minX + CGFloat(span.lowerBound) / CGFloat(width) * row.bounds.width,
-                              y: row.bounds.minY + (1 - CGFloat(bottom) / CGFloat(height)) * row.bounds.height,
-                              width: CGFloat(span.count) / CGFloat(width) * row.bounds.width,
-                              height: CGFloat(bottom - top) / CGFloat(height) * row.bounds.height)
+                let pixelBox = CGRect(x: span.lowerBound, y: top, width: span.count, height: bottom - top)
+                let parts = splitRaisedComponents
+                    ? detachedRaisedComponents(in: pixelBox, bytes: bytes, stride: stride) : nil
+                return (parts ?? [pixelBox]).map { part in
+                    CGRect(x: row.bounds.minX + part.minX / CGFloat(width) * row.bounds.width,
+                           y: row.bounds.minY + (1 - part.maxY / CGFloat(height)) * row.bounds.height,
+                           width: part.width / CGFloat(width) * row.bounds.width,
+                           height: part.height / CGFloat(height) * row.bounds.height)
+                }
             }
         }
+    }
+
+    private static func detachedRaisedComponents(in pixelBox: CGRect, bytes: UnsafePointer<UInt8>, stride: Int) -> [CGRect]? {
+        let width = Int(pixelBox.width), height = Int(pixelBox.height)
+        guard width >= 12, height >= 16, width * height <= 12_000 else { return nil }
+        let originX = Int(pixelBox.minX), originY = Int(pixelBox.minY)
+        var ink = (0..<(width * height)).map { id in bytes[(originY + id / width) * stride + originX + id % width] < 150 }
+        var components: [CGRect] = []
+        for first in ink.indices where ink[first] {
+            ink[first] = false
+            var pending = [first]
+            var minX = width, minY = height, maxX = 0, maxY = 0, area = 0
+            while let next = pending.popLast() {
+                let x = next % width, y = next / width
+                minX = min(minX, x); minY = min(minY, y)
+                maxX = max(maxX, x); maxY = max(maxY, y)
+                area += 1
+                for neighborY in max(0, y - 1)...min(height - 1, y + 1) {
+                    for neighborX in max(0, x - 1)...min(width - 1, x + 1) {
+                        let neighbor = neighborY * width + neighborX
+                        if ink[neighbor] {
+                            ink[neighbor] = false
+                            pending.append(neighbor)
+                        }
+                    }
+                }
+            }
+            if area >= 7 {
+                components.append(CGRect(x: originX + minX, y: originY + minY,
+                                         width: maxX - minX + 1, height: maxY - minY + 1))
+                if components.count > 2 { return nil }
+            }
+        }
+        guard components.count == 2 else { return nil }
+        components.sort { $0.midX < $1.midX }
+        let base = components[0], script = components[1]
+        guard script.midX - base.midX >= base.width * 0.6,
+              script.maxY <= base.midY,
+              (0.36...0.84).contains(script.height / base.height) else { return nil }
+        return components
     }
 
     private static func fractionGlyphs(in padded: CGImage, paddedBounds: CGRect,
