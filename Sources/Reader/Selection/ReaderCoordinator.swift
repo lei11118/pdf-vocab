@@ -1227,7 +1227,8 @@ final class ReaderCoordinator: NSObject {
         let glyph = hits.count == 1 ? hits.first : nil
         let text = glyph?.text ?? row.text
         let rect = pageRect(glyph?.bounds ?? row.bounds)
-        let reading = MathReadingResult(sourceText: text, latex: text.replacingOccurrences(of: "−", with: "-"),
+        let latex = glyph == nil ? ScannedFormulaReading.fractionRowLatex(text) : MathSymbolReading.detail(text).latex
+        let reading = MathReadingResult(sourceText: text, latex: latex,
                                          unicode: text, explanation: "扫描识别结果，请对照原图核对。",
                                          status: .parsedOCR, ast: nil)
         return FormulaCircleDetail(region: rect, result: reading, isGlyph: glyph != nil)

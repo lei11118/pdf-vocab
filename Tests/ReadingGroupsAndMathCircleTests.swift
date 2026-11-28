@@ -150,6 +150,49 @@ final class MathCircleTests: XCTestCase {
         XCTAssertNil(ScannedFormulaReading.stackedFractionRows(in: try makeImage(withTrailingText: true)))
     }
 
+    func testScannedFractionRowsPreserveOperatorsAndRecognizedUnits() throws {
+        XCTAssertEqual(ScannedFormulaReading.fractionRowLatex("r + H"), "r+H")
+        XCTAssertEqual(ScannedFormulaReading.fractionRowLatex("2x − 1"), "2x-1")
+        XCTAssertEqual(ScannedFormulaReading.fractionRowLatex("360°"), #"360^{\circ}"#)
+        XCTAssertEqual(ScannedFormulaReading.fractionRowLatex("60 min"), #"60\,\mathrm{min}"#)
+        for text in ["m in", "abc", "x2", "4 5", "3 .4", "(a+b", "123 seconds"] {
+            XCTAssertNil(ScannedFormulaReading.fractionRowLatex(text), text)
+        }
+
+        let top = ScannedFormulaReading.RecognizedRow(text: "360°", bounds: .zero, glyphs: [])
+        let bottom = ScannedFormulaReading.RecognizedRow(text: "24 h", bounds: .zero, glyphs: [])
+        let result = ScannedFormulaReading.readingResult(for: .fraction(numerator: top, denominator: bottom))
+        XCTAssertEqual(result.status, .parsedOCR)
+        XCTAssertTrue(try XCTUnwrap(result.latex).contains(#"\frac"#))
+        XCTAssertTrue(try XCTUnwrap(result.latex).contains(#"\mathrm"#))
+    }
+
+    @MainActor
+    func testScannedFractionReadsUnitConversionFromPixels() throws {
+        let size = CGSize(width: 290, height: 158)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.black.setFill()
+            context.fill(CGRect(x: 42, y: 76, width: 206, height: 3))
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedSystemFont(ofSize: 43, weight: .regular), .foregroundColor: UIColor.black
+            ]
+            for (text, y) in [("120 s", 12.0), ("60 min", 92.0)] {
+                let value = text as NSString
+                let width = value.size(withAttributes: attributes).width
+                value.draw(at: CGPoint(x: (size.width - width) * 0.5, y: y), withAttributes: attributes)
+            }
+        }
+        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: XCTUnwrap(image.cgImage)))
+        let result = ScannedFormulaReading.readingResult(for: candidate)
+        XCTAssertEqual(result.status, .parsedOCR)
+        XCTAssertEqual(result.sourceText, "(120 s)/(60 min)")
+        XCTAssertTrue(try XCTUnwrap(result.latex).contains(#"\mathrm"#))
+    }
+
     @MainActor
     func testOpenStaxPrintedFractionRetainsItsValuesWhenRasterized() async throws {
         guard let url = Bundle(for: Self.self).url(forResource: "OpenStax-CalculusVolume1-OP", withExtension: "pdf") else {

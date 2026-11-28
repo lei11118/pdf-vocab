@@ -167,11 +167,12 @@ enum ScannedFormulaReading {
             let denominator = bottom.text
             let source = "(\(numerator))/(\(denominator))"
             text = source
-            if isFractionRow(numerator), isFractionRow(denominator),
-               let parsed = MathReadingService.resolve("\\frac{\(numerator)}{\(denominator)}"),
+            if let numeratorLatex = fractionRowLatex(numerator),
+               let denominatorLatex = fractionRowLatex(denominator),
+               let parsed = MathReadingService.resolve("\\frac{\(numeratorLatex)}{\(denominatorLatex)}"),
                parsed.status == .parsedText {
                 return MathReadingResult(sourceText: source, latex: parsed.latex, unicode: nil,
-                    explanation: "已按原图中的横线分开识别分子和分母。请核对数字和正负号。",
+                    explanation: "已按原图中的横线分开识别分子和分母。请核对数字、符号和单位。",
                     status: .parsedOCR, ast: parsed.ast)
             }
         case .oneLine(let line):
@@ -189,8 +190,30 @@ enum ScannedFormulaReading {
                                  explanation: explanation, status: .needsReview, ast: nil)
     }
 
-    private static func isFractionRow(_ text: String) -> Bool {
-        text.range(of: #"^[+−-]?[0-9]{1,12}(\.[0-9]{1,8})?$"#, options: .regularExpression) != nil
+    static func fractionRowLatex(_ text: String) -> String? {
+        guard text.count <= 48 else { return nil }
+        let normalized = text.replacingOccurrences(of: "−", with: "-")
+        let decimal = #"[0-9]{1,12}(?:\.[0-9]{1,8})?"#
+        let quantity = "^([+-]?\(decimal))\\s+(h|min|s|ms|m|km|cm|mm|kg|g)$"
+        if let expression = try? NSRegularExpression(pattern: quantity),
+           let match = expression.firstMatch(in: normalized, range: NSRange(location: 0, length: normalized.utf16.count)),
+           let value = Range(match.range(at: 1), in: normalized),
+           let unit = Range(match.range(at: 2), in: normalized) {
+            return "\(normalized[value])\\,\\mathrm{\(normalized[unit])}"
+        }
+        if normalized.range(of: "^[+-]?\(decimal)°$", options: .regularExpression) != nil {
+            return String(normalized.dropLast()) + #"^{\circ}"#
+        }
+
+        // Require an actual operator between variables. Adjacent letters may
+        // be prose or a misread unit, and a digit after a letter may be a script.
+        guard normalized.range(of: #"[0-9.]\s+[0-9.]"#, options: .regularExpression) == nil else { return nil }
+        let compact = normalized.filter { !$0.isWhitespace }
+        let letter = #"[A-Za-zα-ωΑ-Ω]"#
+        let operand = "(?:\(decimal)\(letter)?|\(letter))"
+        let expression = "^[+-]?\(operand)(?:[+×⋅·-]\(operand))*$"
+        guard compact.range(of: expression, options: .regularExpression) != nil else { return nil }
+        return NativeFractionReadingSelection.safeParserText(compact)
     }
 
     private static func recognizeFractionRow(_ row: FractionRowImage) -> RecognizedRow? {
@@ -216,13 +239,14 @@ enum ScannedFormulaReading {
         let surface = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // Require the observation to cover the crop, including a possible leading sign.
         guard line.boundingBox.width * CGFloat(context.width) >= CGFloat(width) * 0.78,
-              isFractionRow(surface) else { return nil }
+              fractionRowLatex(surface) != nil else { return nil }
         // Accurate Vision observations are word-sized. Use the existing
         // fast character pass only when its reading matches the accurate text.
         let horizontalPadding = CGFloat(margin) / CGFloat(width) * row.bounds.width
         let verticalPadding = CGFloat(margin) / CGFloat(height) * row.bounds.height
         let paddedBounds = row.bounds.insetBy(dx: -horizontalPadding, dy: -verticalPadding)
-        let glyphs = separatedGlyphs(in: row, text: surface)
+        let visibleCharacters = surface.filter { !$0.isWhitespace }
+        let glyphs = separatedGlyphs(in: row, text: visibleCharacters)
             ?? fractionGlyphs(in: padded, paddedBounds: paddedBounds, rowBounds: row.bounds, text: surface)
         return RecognizedRow(text: surface.replacingOccurrences(of: "−", with: "-"), bounds: row.bounds, glyphs: glyphs)
     }
