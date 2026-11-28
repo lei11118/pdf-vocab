@@ -26,6 +26,16 @@ enum MathSymbolReading {
                                      status: .parsedText,
                                      ast: .symbol(glyph))
         }
+        if glyph.count == 1,
+           let latex = MathReadingService.latexForLayoutFragment(glyph),
+           latex.hasPrefix(#"\dot{"#) || latex.hasPrefix(#"\ddot{"#),
+           let result = MathReadingService.resolve(latex), result.status == .parsedText {
+            let explanation = latex.hasPrefix(#"\ddot{"#)
+                ? "字母上方的双点，在力学中通常表示对时间的二阶导数。"
+                : "字母上方的单点，在力学中通常表示对时间的一阶导数。"
+            return MathReadingResult(sourceText: glyph, latex: result.latex, unicode: glyph,
+                                     explanation: explanation, status: result.status, ast: result.ast)
+        }
         if glyph == "²" || glyph == "³" || glyph == "¹" || glyph == "⁰" {
             let value = ["²": "2", "³": "3", "¹": "1", "⁰": "0"][glyph]!
             return MathReadingResult(sourceText: glyph,

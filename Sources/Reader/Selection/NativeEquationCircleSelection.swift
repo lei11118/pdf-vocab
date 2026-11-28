@@ -166,20 +166,30 @@ struct NativeEquationCircleSelection {
                     fractions: [], inlineGlyphs: glyphs + radicalGlyphs)
     }
 
+    private static func inlineBaseline(in glyphs: [PDFTextLayout.Glyph]) -> PDFTextLayout.Glyph? {
+        if let equal = glyphs.first(where: { $0.text == "=" }) { return equal }
+        // For a standalone expression, the base glyph is larger than a separately
+        // printed index. Spacing accent glyphs are drawn at the full font size.
+        return glyphs.filter {
+            $0.text.count == 1 && ($0.text.first?.isLetter == true || $0.text.first?.isNumber == true)
+        }.max { $0.rect.height < $1.rect.height }
+    }
+
     static func hasPositionedNotation(_ glyphs: [PDFTextLayout.Glyph]) -> Bool {
-        guard let equal = glyphs.first(where: { $0.text == "=" }) else { return false }
+        guard let anchor = inlineBaseline(in: glyphs) else { return false }
         return glyphs.contains { glyph in
             detachedAccent(for: glyph.text) != nil ||
-                (abs(glyph.baseline.y - equal.baseline.y) > max(1.5, equal.rect.height * 0.20)
-                    && glyph.rect.height <= equal.rect.height * 0.95)
+                (abs(glyph.baseline.y - anchor.baseline.y) > max(1.5, anchor.rect.height * 0.20)
+                    && glyph.rect.height <= anchor.rect.height * 0.95)
         }
     }
 
     static func buildInlineEquation(_ glyphs: [PDFTextLayout.Glyph]) -> Self? {
-        guard glyphs.count <= 64, let equal = glyphs.first(where: { $0.text == "=" }) else { return nil }
+        guard glyphs.count <= 64, let anchor = inlineBaseline(in: glyphs) else { return nil }
         var input = glyphs.sorted { $0.rect.midX < $1.rect.midX }
         if input.last?.text == "." { input.removeLast() }
-        guard let layout = inlineLayout(input, baseline: equal.baseline.y, fontHeight: equal.rect.height) else { return nil }
+        guard let detailGlyphs = mergingDetachedAccents(input),
+              let layout = inlineLayout(detailGlyphs, baseline: anchor.baseline.y, fontHeight: anchor.rect.height) else { return nil }
         let surface = layout.map(\.text).joined()
         guard let latex = NativeFractionReadingSelection.safeParserText(surface),
               let result = MathReadingService.resolve(latex), result.status == .parsedText else { return nil }
@@ -187,7 +197,7 @@ struct NativeEquationCircleSelection {
                                          explanation: result.explanation, status: result.status, ast: result.ast)
         let region = input.reduce(CGRect.null) { $0.union($1.rect) }
         return Self(whole: FormulaCircleDetail(region: region, result: original),
-                    fractions: [], inlineGlyphs: input)
+                    fractions: [], inlineGlyphs: detailGlyphs)
     }
 
     private static func detachedAccent(for text: String) -> String? {

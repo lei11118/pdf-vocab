@@ -212,6 +212,25 @@ final class MathCircleTests: XCTestCase {
         XCTAssertNil(NativeEquationCircleSelection.buildInlineEquation(displaced))
     }
 
+    func testStandalonePositionedNotationAndAccentedSymbolCanBeSelected() throws {
+        func glyph(_ text: String, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) -> PDFTextLayout.Glyph {
+            .init(text: text, rect: CGRect(x: x, y: y - 2, width: w, height: h), baseline: CGPoint(x: x, y: y))
+        }
+        let dotted = [glyph("˙", x: 11, y: 23, w: 3, h: 10), glyph("E", x: 8, y: 20, w: 8, h: 10)]
+        XCTAssertTrue(NativeEquationCircleSelection.hasPositionedNotation(dotted))
+        let derivative = try XCTUnwrap(NativeEquationCircleSelection.buildInlineEquation(dotted))
+        XCTAssertEqual(derivative.whole.readingResult?.latex, #"\dot{E}"#)
+        XCTAssertEqual(derivative.detail(at: CGPoint(x: 12, y: 26))?.readingResult?.sourceText, "E\u{0307}")
+        XCTAssertEqual(derivative.detail(at: CGPoint(x: 12, y: 26))?.readingResult?.latex, #"\dot{E}"#)
+
+        let power = [glyph("x", x: 30, y: 20, w: 8, h: 10), glyph("2", x: 38, y: 24, w: 5, h: 7)]
+        XCTAssertTrue(NativeEquationCircleSelection.hasPositionedNotation(power))
+        XCTAssertEqual(NativeEquationCircleSelection.buildInlineEquation(power)?.whole.readingResult?.latex, "x^{2}")
+        XCTAssertNil(NativeEquationCircleSelection.buildInlineEquation(
+            [glyph("x", x: 30, y: 20, w: 8, h: 10), glyph("2", x: 38, y: 20, w: 5, h: 10)]
+        ))
+    }
+
     func testPositionedDigitsKeepSignedExponentAndSubscriptDistinct() throws {
         func glyph(_ text: String, _ x: CGFloat, _ y: CGFloat, _ height: CGFloat) -> PDFTextLayout.Glyph {
             let width: CGFloat = height < 15 ? 5 : 9
