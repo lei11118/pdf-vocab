@@ -46,6 +46,10 @@ import XCTest
         store.setEnabled(imported[0],false)
         XCTAssertEqual(store.entry(for:"codexsciencetestword")?.sources,["Science B"])
         store.setEnabled(imported[0],true)
+        XCTAssertEqual(store.entry(for:"codexsciencetestword"), combined)
+        let removed = imported.removeFirst()
+        try store.removeImportedDictionary(removed)
+        XCTAssertEqual(store.entry(for:"codexsciencetestword")?.sources, ["Science B"])
     }
     func testLeavingHoverCancelsDelayedPreview() async throws {
         let session = WordInteractionSession()

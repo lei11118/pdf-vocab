@@ -28,6 +28,19 @@ final class DictionaryStore: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var exactPhraseLookupRevisionStorage = 0
 
+    private final class CachedEntry {
+        let entry: DictEntry
+        init(_ entry: DictEntry) { self.entry = entry }
+    }
+
+    private let entryCache: NSCache<NSString, CachedEntry> = {
+        let cache = NSCache<NSString, CachedEntry>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 2 * 1_024 * 1_024
+        return cache
+    }()
+    private var entryCacheDisabledSources: Set<String> = []
+
     var isAvailable: Bool { lock.lock(); defer { lock.unlock() }; return builtinQueue != nil || scienceQueue != nil || wordnetQueue != nil || !imports.isEmpty }
     var hasUserDictionary: Bool { userQueue != nil }
     var exactPhraseLookupRevision: Int {
@@ -78,11 +91,13 @@ final class DictionaryStore: @unchecked Sendable {
     func reloadUserDictionary() {
         lock.lock(); defer { lock.unlock() }
         loadUserDictionary()
+        entryCache.removeAllObjects()
         exactPhraseLookupRevisionStorage &+= 1
     }
 
     func noteExactPhraseCatalogChanged() {
         lock.lock(); defer { lock.unlock() }
+        entryCache.removeAllObjects()
         exactPhraseLookupRevisionStorage &+= 1
     }
 
@@ -98,27 +113,52 @@ final class DictionaryStore: @unchecked Sendable {
     func entry(for word: String) -> DictEntry? {
         lock.lock(); defer { lock.unlock() }
         let key = word.lowercased()
+        let disabled = Set(UserDefaults.standard.stringArray(forKey: "dictionary.disabled.v1") ?? [])
+        if entryCacheDisabledSources != disabled {
+            entryCacheDisabledSources = disabled
+            entryCache.removeAllObjects()
+        }
+        let cacheKey = key as NSString
+        if let cached = entryCache.object(forKey: cacheKey) { return cached.entry }
+
         var matches: [(String, DictEntry)] = []
-        for (id, queue) in imports where isEnabled(id) {
-            if let entry = queryEntry(in: queue, key: key) {
-                let name = (try? queue.read { db in try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key='bookname'") }) ?? id
+        var hadQueryFailure = false
+        func read<T>(or fallback: T, _ operation: () throws -> T) -> T {
+            do { return try operation() }
+            catch {
+                hadQueryFailure = true
+                DiagLog.log("dict: 查询失败 \(error.localizedDescription)")
+                return fallback
+            }
+        }
+
+        for (id, queue) in imports where !disabled.contains(id) {
+            if let entry = read(or: nil, { try queryEntry(in: queue, key: key) }) {
+                let name = read(or: nil) { try queue.read { db in
+                    try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key='bookname'")
+                } } ?? id
                 matches.append((name, entry))
             }
         }
         if let scienceQueue {
-            let rows = (try? scienceQueue.read { db in try Row.fetchAll(db, sql: "SELECT * FROM dict WHERE word=? ORDER BY domain", arguments: [key]) }) ?? []
+            let rows = read(or: []) { try scienceQueue.read { db in
+                try Row.fetchAll(db, sql: "SELECT * FROM dict WHERE word=? ORDER BY domain", arguments: [key])
+            } }
             for row in rows {
                 let domain: String = row["domain"]
-                if isEnabled("science.\(domain)") {
+                if !disabled.contains("science.\(domain)") {
                     matches.append(("ECDICT · \(ScienceDomains.names[domain] ?? domain)", Self.entry(from: row)))
                 }
             }
         }
-        if isEnabled("builtin"), let entry = queryEntry(in: builtinQueue, key: key) {
+        if !disabled.contains("builtin"), let builtinQueue,
+           let entry = read(or: nil, { try queryEntry(in: builtinQueue, key: key) }) {
             matches.append(("ECDICT 通用", entry))
         }
-        if isEnabled("wordnet"),let wordnetQueue {
-            let rows = (try? wordnetQueue.read { db in try Row.fetchAll(db,sql:"SELECT DISTINCT m.pos,s.definition FROM membership m JOIN synset s ON s.id=m.synset WHERE m.lemma=? ORDER BY m.pos,s.definition",arguments:[key]) }) ?? []
+        if !disabled.contains("wordnet"), let wordnetQueue {
+            let rows = read(or: []) { try wordnetQueue.read { db in
+                try Row.fetchAll(db, sql: "SELECT DISTINCT m.pos,s.definition FROM membership m JOIN synset s ON s.id=m.synset WHERE m.lemma=? ORDER BY m.pos,s.definition", arguments: [key])
+            } }
             let definitions = rows.map { row -> String in
                 let pos: String = row["pos"], definition: String = row["definition"]
                 return "\(pos). \(definition)"
@@ -138,21 +178,16 @@ final class DictionaryStore: @unchecked Sendable {
         }
         result.translation = combined { $0.translation }
         result.definition = combined { $0.definition }
+        if !hadQueryFailure {
+            let bytes = (result.translation?.utf8.count ?? 0) + (result.definition?.utf8.count ?? 0)
+            entryCache.setObject(CachedEntry(result), forKey: cacheKey, cost: 256 + bytes)
+        }
         return result
     }
 
-    private func queryEntry(in queue: DatabaseQueue?, key: String) -> DictEntry? {
-        guard let queue else { return nil }
-        do {
-            return try queue.read { db in
-                guard let row = try Row.fetchOne(db, sql: "SELECT * FROM dict WHERE word = ?", arguments: [key]) else {
-                    return nil
-                }
-                return Self.entry(from: row)
-            }
-        } catch {
-            DiagLog.log("dict: 查询失败 \(error.localizedDescription)")
-            return nil
+    private func queryEntry(in queue: DatabaseQueue, key: String) throws -> DictEntry? {
+        try queue.read { db in
+            try Row.fetchOne(db, sql: "SELECT * FROM dict WHERE word = ?", arguments: [key]).map(Self.entry(from:))
         }
     }
 
