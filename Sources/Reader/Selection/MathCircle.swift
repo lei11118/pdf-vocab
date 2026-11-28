@@ -154,18 +154,75 @@ enum ScannedFormulaReading {
         guard inkHeight > 0 else { return nil }
         guard inkHeight <= max(1.45 * line.boundingBox.height, line.boundingBox.height + 0.12)
         else { return .uncertain }
-        let text = best.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = best.string.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .uncertain }
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
         let visible = text.filter { !$0.isWhitespace }
-        var glyphs = visible.count <= 120
-            ? separatedGlyphs(in: FractionRowImage(image: image, bounds: unit), text: visible,
-                              minimumGap: 1, allowSmallDigits: true) ?? []
-            : []
+        let ink = visible.count <= 120 ? separatedInkBounds(in: FractionRowImage(image: image, bounds: unit), minimumGap: 1) : []
+        var glyphs: [RecognizedRow.Glyph] = []
+        if ink.count == visible.count {
+            glyphs = zip(visible, ink).map { .init(text: String($0.0), bounds: $0.1) }
+        } else if ink.count == visible.count + 1,
+                  let position = omittedScriptPosition(text: visible, ink: ink) {
+            guard !Task.isCancelled, let symbol = readIsolatedDigit(in: image, bounds: ink[position]) else { return .uncertain }
+            var characters = Array(text)
+            let offsets = characters.indices.filter { !characters[$0].isWhitespace }
+            characters.insert(symbol, at: position < offsets.count ? offsets[position] : characters.count)
+            text = String(characters)
+            glyphs = zip(text.filter { !$0.isWhitespace }, ink).map { .init(text: String($0.0), bounds: $0.1) }
+        }
         let relationText = restoreApproximateRelations(in: text, image: image, glyphs: &glyphs)
         let surface = restoreRaisedNumbers(in: relationText, glyphs: glyphs)
         let bounds = glyphs.reduce(line.boundingBox) { $0.union($1.bounds) }
         return .oneLine(RecognizedRow(text: surface, bounds: bounds, glyphs: glyphs))
+    }
+
+    private struct ScanBaseline {
+        let height: CGFloat
+        let y: CGFloat
+
+        init?(glyphs: [RecognizedRow.Glyph]) {
+            let numbers = glyphs.filter { "0123456789".contains($0.text) }
+            guard let largest = numbers.map(\.bounds.height).max(), largest > 0 else { return nil }
+            let bottoms = numbers.filter { $0.bounds.height >= largest * 0.84 }.map(\.bounds.minY).sorted()
+            guard bottoms.count >= 2, let bottom = bottoms.first, let top = bottoms.last,
+                  top - bottom <= largest * 0.15 else { return nil }
+            height = largest
+            y = bottoms[bottoms.count / 2]
+        }
+
+        func acceptsBase(_ glyph: RecognizedRow.Glyph) -> Bool {
+            guard let character = glyph.text.first,
+                  character.isLetter || character.isNumber || ")]".contains(character) else { return false }
+            let minimum = height * (character.isLowercase ? 0.55 : 0.72)
+            return abs(glyph.bounds.minY - y) <= height * 0.17 && glyph.bounds.height >= minimum
+        }
+
+        func raised(_ box: CGRect, after previous: CGRect) -> Bool {
+            box.minY >= y + height * 0.38 && box.midY >= y + height * 0.67
+                && box.height <= height * 0.82 && box.minX - previous.maxX <= height * 0.47
+        }
+    }
+
+    private static func omittedScriptPosition(text: String, ink: [CGRect]) -> Int? {
+        let characters = Array(text)
+        guard !characters.isEmpty else { return nil }
+        let options = (1..<ink.count).filter { index in
+            let box = ink[index], previous = ink[index - 1]
+            guard box.minY > previous.midY, box.midY > previous.maxY - previous.height * 0.3 else { return false }
+            let remaining = ink.indices.filter { $0 != index }.map { ink[$0] }
+            let glyphs = zip(characters, remaining).map { RecognizedRow.Glyph(text: String($0.0), bounds: $0.1) }
+            guard let baseline = ScanBaseline(glyphs: glyphs), baseline.acceptsBase(glyphs[index - 1]),
+                  box.height >= baseline.height * 0.37 else { return false }
+            return baseline.raised(box, after: previous)
+        }
+        return options.count == 1 ? options.first : nil
+    }
+
+    private static func readIsolatedDigit(in image: CGImage, bounds: CGRect) -> Character? {
+        guard let crop = bitmapCrop(image, bounds: bounds), let digit = recognizeFractionRow(.init(image: crop, bounds: bounds)),
+              digit.text.count == 1, let character = digit.text.first, "0123456789".contains(character) else { return nil }
+        return character
     }
 
     static func restoreRaisedNumbers(in text: String, glyphs: [RecognizedRow.Glyph]) -> String {
@@ -174,33 +231,15 @@ enum ScannedFormulaReading {
         guard offsets.count == glyphs.count, glyphs.count >= 4 else { return text }
         let digits = "0123456789"
         let superscript = Dictionary(uniqueKeysWithValues: zip("0123456789+-−", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻"))
-        let numbers = glyphs.filter { digits.contains($0.text) }
-        guard let largest = numbers.map(\.bounds.height).max(), largest > 0 else { return text }
-        let baselineDigits = numbers.filter { $0.bounds.height >= largest * 0.84 }
-        guard baselineDigits.count >= 2 else { return text }
-        let bottoms = baselineDigits.map(\.bounds.minY).sorted()
-        guard let bottom = bottoms.first, let top = bottoms.last, top - bottom <= largest * 0.15 else { return text }
-        let baseline = bottoms[bottoms.count / 2]
-
-        func raised(_ glyph: RecognizedRow.Glyph) -> Bool {
-            let box = glyph.bounds
-            return box.minY >= baseline + largest * 0.38 && box.midY >= baseline + largest * 0.67
-                && box.height <= largest * 0.82
-        }
+        guard let baseline = ScanBaseline(glyphs: glyphs) else { return text }
         var result = characters
         var scriptSpaces = Set<Int>()
         var index = 1
         while index < glyphs.count {
             let start = index
-            let base = glyphs[start - 1]
-            let baseCharacter = characters[offsets[start - 1]]
-            let minimumBaseHeight = largest * (baseCharacter.isLowercase ? 0.55 : 0.72)
-            guard (baseCharacter.isLetter || baseCharacter.isNumber || ")]".contains(baseCharacter)),
-                  abs(base.bounds.minY - baseline) <= largest * 0.17,
-                  base.bounds.height >= minimumBaseHeight else { index += 1; continue }
+            guard baseline.acceptsBase(glyphs[start - 1]) else { index += 1; continue }
             while index < glyphs.count, superscript[characters[offsets[index]]] != nil,
-                  raised(glyphs[index]),
-                  glyphs[index].bounds.minX - glyphs[index - 1].bounds.maxX <= largest * 0.47 {
+                  baseline.raised(glyphs[index].bounds, after: glyphs[index - 1].bounds) {
                 index += 1
             }
             guard index > start else { index += 1; continue }
@@ -225,15 +264,20 @@ enum ScannedFormulaReading {
         guard offsets.count == glyphs.count else { return text }
         for index in glyphs.indices where glyphs[index].text == "=" {
             let box = glyphs[index].bounds
-            let width = CGFloat(image.width), height = CGFloat(image.height)
-            let bitmap = CGRect(x: box.minX * width, y: (1 - box.maxY) * height,
-                                width: box.width * width, height: box.height * height).integral
-                .intersection(CGRect(x: 0, y: 0, width: width, height: height))
-            guard let crop = image.cropping(to: bitmap), hasTwoMatchingWaves(in: crop) else { continue }
+            guard let crop = bitmapCrop(image, bounds: box), hasTwoMatchingWaves(in: crop) else { continue }
             characters[offsets[index]] = "≈"
             glyphs[index] = .init(text: "≈", bounds: box)
         }
         return String(characters)
+    }
+
+    private static func bitmapCrop(_ image: CGImage, bounds: CGRect) -> CGImage? {
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        let bitmap = CGRect(x: bounds.minX * width, y: (1 - bounds.maxY) * height,
+                            width: bounds.width * width, height: bounds.height * height).integral
+            .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        guard !bitmap.isEmpty, !bitmap.isNull else { return nil }
+        return image.cropping(to: bitmap)
     }
 
     private static func hasTwoMatchingWaves(in image: CGImage) -> Bool {
@@ -455,13 +499,20 @@ enum ScannedFormulaReading {
         return context
     }
 
-    private static func separatedGlyphs(in row: FractionRowImage, text: String, minimumGap: Int = 2,
-                                        allowSmallDigits: Bool = false) -> [RecognizedRow.Glyph]? {
+    private static func separatedGlyphs(in row: FractionRowImage, text: String) -> [RecognizedRow.Glyph]? {
+        let bounds = separatedInkBounds(in: row, minimumGap: 2)
+        guard bounds.count == text.count else { return nil }
+        let minimumDigitHeight = row.bounds.height * max(0.44, 5 / CGFloat(row.image.height))
+        guard zip(text, bounds).allSatisfy({ !$0.0.isNumber || $0.1.height >= minimumDigitHeight }) else { return nil }
+        return zip(text, bounds).map { .init(text: String($0.0), bounds: $0.1) }
+    }
+
+    private static func separatedInkBounds(in row: FractionRowImage, minimumGap: Int) -> [CGRect] {
         let scale = min(1, 960 / CGFloat(max(row.image.width, row.image.height)))
         let width = Int(CGFloat(row.image.width) * scale)
         let height = max(1, Int(CGFloat(row.image.height) * scale))
         guard let context = grayscaleContext(for: row.image, width: width, height: height),
-              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
         return withExtendedLifetime(context) {
             let stride = context.bytesPerRow
             var spans: [Range<Int>] = []
@@ -475,26 +526,22 @@ enum ScannedFormulaReading {
                     start = nil
                 }
             }
-            guard spans.count == text.count,
-                  spans.allSatisfy({ $0.count >= 2 }),
+            guard spans.allSatisfy({ $0.count >= 2 }),
                   zip(spans, spans.dropFirst()).allSatisfy({ previous, next in
                       next.lowerBound - previous.upperBound >= minimumGap
-                  }) else { return nil }
-            let glyphs = zip(text, spans).compactMap { character, span -> RecognizedRow.Glyph? in
+                  }) else { return [] }
+            return spans.map { span in
                 var top = height
                 var bottom = 0
                 for y in 0..<height where span.contains(where: { bytes[y * stride + $0] < 150 }) {
                     top = min(top, y)
                     bottom = y + 1
                 }
-                if !allowSmallDigits, character.isNumber, bottom - top < max(5, Int(Double(height) * 0.44)) { return nil }
-                let box = CGRect(x: row.bounds.minX + CGFloat(span.lowerBound) / CGFloat(width) * row.bounds.width,
-                                 y: row.bounds.minY + (1 - CGFloat(bottom) / CGFloat(height)) * row.bounds.height,
-                                 width: CGFloat(span.count) / CGFloat(width) * row.bounds.width,
-                                 height: CGFloat(bottom - top) / CGFloat(height) * row.bounds.height)
-                return .init(text: String(character), bounds: box)
+                return CGRect(x: row.bounds.minX + CGFloat(span.lowerBound) / CGFloat(width) * row.bounds.width,
+                              y: row.bounds.minY + (1 - CGFloat(bottom) / CGFloat(height)) * row.bounds.height,
+                              width: CGFloat(span.count) / CGFloat(width) * row.bounds.width,
+                              height: CGFloat(bottom - top) / CGFloat(height) * row.bounds.height)
             }
-            return glyphs.count == text.count ? glyphs : nil
         }
     }
 
