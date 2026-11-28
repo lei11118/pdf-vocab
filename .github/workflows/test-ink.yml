@@ -133,6 +133,7 @@ jobs:
               -only-testing:PdfVocabTests/InteractionPolishTests/testLinkedTextLongPressSelectsAndSingleTapNavigates
               -only-testing:PdfVocabTests/InteractionPolishTests/testDoubleTapMovesBetweenRepeatedWordsAfterRotationAndZoom
               -only-testing:PdfVocabTests/InteractionPolishTests/testLinkBlueOutlinesDoNotModifyPDF
+              -only-testing:PdfVocabTests/LinkOutlinePolicyTests
               -only-testing:PdfVocabTests/InteractionPolishTests/testSingleTapNeverSelectsWordsButDoubleTapStillSelectsPunctuation
               -only-testing:PdfVocabTests/InteractionPolishTests/testContextModeCoordinatorRoutesWordAndWholeTokenDragToSymbol
               -only-testing:PdfVocabTests/InteractionPolishTests/testHoverBubbleHostsLongContextAndDictionaryInOneScrollableSurface

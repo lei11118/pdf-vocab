@@ -3,17 +3,17 @@ import PDFKit
 import ObjectiveC
 
 enum LinkOutlineRenderingPolicy {
-    static let maximumAnnotationsPerPage = 512
-    static let maximumAnnotationsPerRefresh = 1_024
-    static let maximumOutlines = 160
+    static let maximumAnnotationsPerPage = 1_024
+    static let maximumOutlines = 1_024
 
-    static func shouldSkipOutlines(annotationCounts: [Int]) -> Bool {
-        annotationCounts.contains { $0 > maximumAnnotationsPerPage }
-            || annotationCounts.reduce(0, +) > maximumAnnotationsPerRefresh
-    }
-
-    static func canAppendOutline(currentCount: Int) -> Bool {
-        currentCount < maximumOutlines
+    static func transform(origin: CGPoint, xAxis: CGPoint, yAxis: CGPoint, in bounds: CGRect) -> CGAffineTransform {
+        let a = (xAxis.x - origin.x) / bounds.width
+        let b = (xAxis.y - origin.y) / bounds.width
+        let c = (yAxis.x - origin.x) / bounds.height
+        let d = (yAxis.y - origin.y) / bounds.height
+        return CGAffineTransform(a: a, b: b, c: c, d: d,
+                                 tx: origin.x - a * bounds.minX - c * bounds.minY,
+                                 ty: origin.y - b * bounds.minX - d * bounds.minY)
     }
 }
 
@@ -59,6 +59,7 @@ final class VocabPDFView: PDFView {
     private struct VisiblePageFingerprint: Equatable {
         let identity: ObjectIdentifier
         let rotation: Int
+        let pageBounds: CGRect
         let boundsInView: CGRect
     }
 
@@ -70,27 +71,31 @@ final class VocabPDFView: PDFView {
         let visiblePages: [VisiblePageFingerprint]
     }
 
-    private struct PageLinkOutlines {
-        let page: PDFPage
-        let annotationCount: Int
+    private final class PageLinkOutlines {
         let bounds: [CGRect]
+
+        init(bounds: [CGRect]) { self.bounds = bounds }
     }
 
     private var lastLinkOutlineFingerprint: LinkOutlineFingerprint?
-    private var visibleLinkOutlines: [ObjectIdentifier: PageLinkOutlines] = [:]
+    private let pageLinkOutlines: NSCache<PDFPage, PageLinkOutlines> = {
+        let cache = NSCache<PDFPage, PageLinkOutlines>()
+        cache.countLimit = 12
+        return cache
+    }()
 
     /// Display-only overlay: never mutates PDF annotations or intercepts touches.
     func refreshLinkOutlines() {
-        let pages = visiblePages
+        let pages = handwritingMode ? [] : visiblePages
         let fingerprint = LinkOutlineFingerprint(
             documentIdentity: document.map { ObjectIdentifier($0) },
             viewBounds: bounds,
             scaleFactor: scaleFactor,
             handwritingMode: handwritingMode,
             visiblePages: pages.map { page in
-                VisiblePageFingerprint(identity: ObjectIdentifier(page),
-                                       rotation: page.rotation,
-                                       boundsInView: convert(page.bounds(for: displayBox), from: page))
+                let pageBounds = page.bounds(for: displayBox)
+                return VisiblePageFingerprint(identity: ObjectIdentifier(page), rotation: page.rotation,
+                                              pageBounds: pageBounds, boundsInView: convert(pageBounds, from: page))
             }
         )
         guard fingerprint != lastLinkOutlineFingerprint else {
@@ -98,32 +103,34 @@ final class VocabPDFView: PDFView {
             return
         }
         if lastLinkOutlineFingerprint?.documentIdentity != fingerprint.documentIdentity {
-            visibleLinkOutlines.removeAll()
+            pageLinkOutlines.removeAllObjects()
         }
         lastLinkOutlineFingerprint = fingerprint
 
-        let path = UIBezierPath()
-        let snapshots = handwritingMode ? [] : pages.map { linkOutlines(on: $0) }
-        // Keep only visible pages. Scrolling or pinching no longer enumerates
-        // PDFKit annotations every time the same pages are repositioned.
-        visibleLinkOutlines = Dictionary(snapshots.map { (ObjectIdentifier($0.page), $0) },
-                                         uniquingKeysWith: { first, _ in first })
-        if !LinkOutlineRenderingPolicy.shouldSkipOutlines(annotationCounts: snapshots.map(\.annotationCount)) {
-            var outlineCount = 0
-            pageLoop: for snapshot in snapshots {
-                let viewportOnPage = convert(bounds, to: snapshot.page)
-                for pageRect in snapshot.bounds where viewportOnPage.intersects(pageRect) {
-                    guard LinkOutlineRenderingPolicy.canAppendOutline(currentCount: outlineCount) else { break pageLoop }
-                    path.append(UIBezierPath(rect: convert(pageRect, from: snapshot.page)))
-                    outlineCount += 1
-                }
+        let path = CGMutablePath()
+        var outlineCount = 0
+        pageLoop: for (page, geometry) in zip(pages, fingerprint.visiblePages) {
+            let rectangles = linkOutlines(on: page).bounds
+            let box = geometry.pageBounds
+            guard !rectangles.isEmpty, SelectionGeometry.isValid(box) else { continue }
+            // PDFKit also applies crop offsets, page rotation and the view's y flip.
+            // Project a basis once per page instead of converting every link.
+            let viewportOnPage = convert(bounds, to: page)
+            let transform = LinkOutlineRenderingPolicy.transform(
+                origin: convert(CGPoint(x: box.minX, y: box.minY), from: page),
+                xAxis: convert(CGPoint(x: box.maxX, y: box.minY), from: page),
+                yAxis: convert(CGPoint(x: box.minX, y: box.maxY), from: page), in: box)
+            for pageRect in rectangles where viewportOnPage.intersects(pageRect) {
+                guard outlineCount < LinkOutlineRenderingPolicy.maximumOutlines else { break pageLoop }
+                path.addRect(pageRect, transform: transform)
+                outlineCount += 1
             }
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         linkOutline.bounds = bounds
         linkOutline.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        linkOutline.path = path.isEmpty ? nil : path.cgPath
+        linkOutline.path = path.isEmpty ? nil : path
         linkOutline.fillColor = UIColor.clear.cgColor
         linkOutline.strokeColor = UIColor.systemBlue.withAlphaComponent(0.8).cgColor
         linkOutline.lineWidth = 1
@@ -132,7 +139,7 @@ final class VocabPDFView: PDFView {
     }
 
     private func linkOutlines(on page: PDFPage) -> PageLinkOutlines {
-        if let snapshot = visibleLinkOutlines[ObjectIdentifier(page)] { return snapshot }
+        if let snapshot = pageLinkOutlines.object(forKey: page) { return snapshot }
         let annotations = page.annotations
         let outlineBounds: [CGRect]
         if annotations.count > LinkOutlineRenderingPolicy.maximumAnnotationsPerPage {
@@ -141,10 +148,12 @@ final class VocabPDFView: PDFView {
             outlineBounds = annotations.compactMap { annotation in
                 guard Self.hasTapAction(annotation) || annotation.type == "Widget" else { return nil }
                 let rect = annotation.bounds
-                return rect.isEmpty ? nil : rect
+                return SelectionGeometry.isValid(rect) ? rect : nil
             }
         }
-        return PageLinkOutlines(page: page, annotationCount: annotations.count, bounds: outlineBounds)
+        let snapshot = PageLinkOutlines(bounds: outlineBounds)
+        pageLinkOutlines.setObject(snapshot, forKey: page)
+        return snapshot
     }
 
     private func installLinkOutlineLayerIfNeeded() {
@@ -175,6 +184,7 @@ final class VocabPDFView: PDFView {
     static func addReadingEdgeInsets(to scrollView: UIScrollView) {
         let current = scrollView.contentInset
         let previous = objc_getAssociatedObject(scrollView, &AssociatedKeys.readingInsetState) as? ReadingInsetState
+        if let previous, insetsMatch(current, previous.applied) { return }
         let base = UIEdgeInsets(
             top: restoredInset(current.top, previous?.applied.top, previous?.base.top),
             left: restoredInset(current.left, previous?.applied.left, previous?.base.left),
