@@ -39,7 +39,8 @@ enum PrintedMathDigit {
     }()
 
     static func recognize(_ isolated: CGImage) -> Character? {
-        guard isolated.width >= 7, isolated.height >= 10, let observed = feature(isolated) else { return nil }
+        guard let cropped = tightInk(in: isolated), cropped.width >= 7, cropped.height >= 10,
+              let observed = feature(cropped) else { return nil }
         var scores = [Double](repeating: 1, count: characters.count)
         for template in templates {
             var difference = 0, union = 0
@@ -54,6 +55,26 @@ enum PrintedMathDigit {
         let best = ranked[0], runnerUp = ranked[1]
         guard scores[best] <= 0.28, scores[runnerUp] - scores[best] >= 0.12 else { return nil }
         return characters[best]
+    }
+
+    private static func tightInk(in image: CGImage) -> CGImage? {
+        let scale = min(1, 96 / Double(max(image.width, image.height)))
+        let width = Int(Double(image.width) * scale), height = Int(Double(image.height) * scale)
+        guard let context = canvas(width: width, height: height),
+              let bitmap = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let stride = context.bytesPerRow
+        return withExtendedLifetime(context) {
+            var left = width, right = -1, top = height, bottom = -1
+            for y in 0..<height {
+                for x in 0..<width where bitmap[y * stride + x] < 150 {
+                    left = min(left, x); right = max(right, x)
+                    top = min(top, y); bottom = max(bottom, y)
+                }
+            }
+            guard left <= right, top <= bottom else { return nil }
+            return context.makeImage()?.cropping(to: CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1))
+        }
     }
 
     private static func feature(_ image: CGImage, dx: Int = 0, dy: Int = 0) -> [UInt8]? {

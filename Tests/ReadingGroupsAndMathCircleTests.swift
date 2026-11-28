@@ -231,10 +231,7 @@ final class MathCircleTests: XCTestCase {
                 (text as NSString).draw(at: CGPoint(x: 8, y: 4), withAttributes: attributes)
             }
             let unit = try XCTUnwrap(image.cgImage)
-            let pixels = try XCTUnwrap(unit.cropping(to: text == "4"
-                ? CGRect(x: 8, y: 14, width: 24, height: 34)
-                : CGRect(x: 8, y: 14, width: 24, height: 25)))
-            XCTAssertEqual(PrintedMathDigit.recognize(pixels), expected)
+            XCTAssertEqual(PrintedMathDigit.recognize(unit), expected)
         }
     }
 
