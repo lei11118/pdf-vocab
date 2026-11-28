@@ -22,7 +22,7 @@ public enum MathReadingService {
         "Xi", "Pi", "Sigma", "Phi", "Psi", "Omega", "times", "cdot", "div", "pm", "mp",
         "le", "leq", "ge", "geq", "ne", "neq", "approx", "equiv", "in", "notin", "subset",
         "subseteq", "cup", "cap", "wedge", "vee", "rightarrow", "leftarrow", "leftrightarrow",
-        "Rightarrow", "Leftrightarrow", "forall", "exists", "hbar", "ell", "begin", "overline", "underline"
+        "Rightarrow", "Leftrightarrow", "forall", "exists", "hbar", "ell", "begin", "overline", "underline", "dot", "ddot"
     ]
 
     private enum ScriptKind: Equatable {
@@ -349,9 +349,20 @@ public enum MathReadingService {
                       "+-*/^_().[]<>=, ".contains(character))
                       || MathSymbolLexicon.entry(for: String(character)) != nil
                       || scriptKind(for: character) != nil
+                      || dottedLetterLatex(character) != nil
                       || (includesRootScopeMarkers && "{}".contains(character))
               }) else { return nil }
         return latexInput(for: text.replacingOccurrences(of: "−", with: "-"))
+    }
+
+    private static func dottedLetterLatex(_ character: Character) -> String? {
+        let scalars = Array(String(character).decomposedStringWithCanonicalMapping.unicodeScalars)
+        guard scalars.count == 2, CharacterSet.letters.contains(scalars[0]) else { return nil }
+        switch scalars[1] {
+        case "\u{0307}": return "\\dot{" + latexAtom(String(scalars[0])) + "}"
+        case "\u{0308}": return "\\ddot{" + latexAtom(String(scalars[0])) + "}"
+        default: return nil
+        }
     }
 
     private static func latexInput(for source: String, conversionDepth: Int) -> String? {
@@ -381,6 +392,12 @@ public enum MathReadingService {
                 continue
             }
 
+            if let accent = dottedLetterLatex(character) {
+                output += accent
+                hasScriptableBase = true
+                index += 1
+                continue
+            }
             if character == "√" {
                 guard conversionDepth < maximumInputGroupDepth,
                       let (operand, nextIndex) = rootOperand(in: characters, from: index + 1) else {
@@ -703,6 +720,12 @@ public enum MathReadingService {
                                       radicand: radicand,
                                       degree: degree,
                                       isComplete: radicand.isComplete && (degree?.isComplete ?? true))
+        case .accent:
+            guard let accent = atom as? MTAccent, let inner = accent.innerList,
+                  let operand = makeSequence(from: inner, depth: depth + 1, budget: &budget) else {
+                return unknownNode(for: atom)
+            }
+            base = .accent(mark: accent.nucleus, operand: operand)
         case .table:
             guard let table = atom as? MTMathTable else { return unknownNode(for: atom) }
             var rows: [[MathExpressionNode]] = []

@@ -166,11 +166,12 @@ struct NativeEquationCircleSelection {
                     fractions: [], inlineGlyphs: glyphs + radicalGlyphs)
     }
 
-    static func hasPositionedScripts(_ glyphs: [PDFTextLayout.Glyph]) -> Bool {
+    static func hasPositionedNotation(_ glyphs: [PDFTextLayout.Glyph]) -> Bool {
         guard let equal = glyphs.first(where: { $0.text == "=" }) else { return false }
         return glyphs.contains { glyph in
-            abs(glyph.baseline.y - equal.baseline.y) > max(1.5, equal.rect.height * 0.20)
-                && glyph.rect.height <= equal.rect.height * 0.95
+            detachedAccent(for: glyph.text) != nil ||
+                (abs(glyph.baseline.y - equal.baseline.y) > max(1.5, equal.rect.height * 0.20)
+                    && glyph.rect.height <= equal.rect.height * 0.95)
         }
     }
 
@@ -189,13 +190,44 @@ struct NativeEquationCircleSelection {
                     fractions: [], inlineGlyphs: input)
     }
 
+    private static func detachedAccent(for text: String) -> String? {
+        switch text {
+        case "˙": return "\u{0307}"
+        case "¨": return "\u{0308}"
+        default: return nil
+        }
+    }
+
+    private static func mergingDetachedAccents(_ glyphs: [PDFTextLayout.Glyph]) -> [PDFTextLayout.Glyph]? {
+        let accents = glyphs.filter { detachedAccent(for: $0.text) != nil }
+        guard !accents.isEmpty else { return glyphs }
+        var bases = glyphs.filter { detachedAccent(for: $0.text) == nil }
+        var changed = Set<Int>()
+        for accent in accents {
+            let candidates = bases.indices.filter { index in
+                let base = bases[index]
+                let offset = accent.baseline.y - base.baseline.y
+                return base.text.count == 1 && base.text.first?.isLetter == true
+                    && (base.rect.minX...base.rect.maxX).contains(accent.rect.midX)
+                    && accent.rect.width <= base.rect.width * 0.75
+                    && (-base.rect.height * 0.08...base.rect.height * 0.58).contains(offset)
+            }
+            guard candidates.count == 1, let index = candidates.first, changed.insert(index).inserted,
+                  let mark = detachedAccent(for: accent.text) else { return nil }
+            let base = bases[index]
+            bases[index] = .init(text: base.text + mark, rect: base.rect.union(accent.rect), baseline: base.baseline)
+        }
+        return bases
+    }
+
     // Recover positioned scripts before PDFKit flattens the glyphs into reading order.
     static func inlineLayout(_ glyphs: [PDFTextLayout.Glyph], baseline: CGFloat,
                                      fontHeight: CGFloat) -> [PDFTextLayout.Glyph]? {
         let baselineTolerance = max(1.5, fontHeight * 0.20)
         let raised = Dictionary(uniqueKeysWithValues: zip("0123456789+−-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻"))
         let lowered = Dictionary(uniqueKeysWithValues: zip("0123456789+−-", "₀₁₂₃₄₅₆₇₈₉₊₋₋"))
-        var pending = glyphs.sorted { $0.rect.midX < $1.rect.midX }
+        guard let merged = mergingDetachedAccents(glyphs) else { return nil }
+        var pending = merged.sorted { $0.rect.midX < $1.rect.midX }
         var output: [PDFTextLayout.Glyph] = []
         while let first = pending.first {
             pending.removeFirst()

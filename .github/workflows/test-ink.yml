@@ -54,7 +54,7 @@ jobs:
         run: |
           python3 scripts/build_dict.py
           python3 scripts/build_science.py
-      - name: Fetch OpenStax PDF for original-page tests
+      - name: Fetch public PDFs for original-page tests
         if: ${{ inputs.reading_tools_only }}
         run: |
           fixture=Tests/Fixtures/OpenStax-CalculusVolume1-OP.pdf
@@ -62,6 +62,10 @@ jobs:
             https://assets.openstax.org/oscms-prodcms/media/documents/CalculusVolume1-OP.pdf \
             --output "$fixture"
           printf '202c86537285adf7e5abeb64057c39ee7333ad8c8473b6dd6a9ddf3e72443286  %s\n' "$fixture" | shasum -a 256 -c -
+          fixture=Tests/Fixtures/ParticleMechanics-arxiv-v1.pdf
+          curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+            https://arxiv.org/pdf/2602.07577v1 --output "$fixture"
+          printf '71d9df8372405c5bc9af21eece3933514e18ce120e2c2562d7ee4b3afb8cc1bf  %s\n' "$fixture" | shasum -a 256 -c -
       - name: Generate project
         run: |
           brew install xcodegen

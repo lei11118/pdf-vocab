@@ -37,6 +37,7 @@ public indirect enum MathExpressionNode: Equatable, Codable, Sendable {
         case scripts
         case fraction
         case root
+        case accent
         case matrix
         case largeOperator
         case unknown
@@ -50,6 +51,7 @@ public indirect enum MathExpressionNode: Equatable, Codable, Sendable {
                  superscriptExpression: MathExpressionNode?)
     case fraction(numerator: MathExpressionNode, denominator: MathExpressionNode, value: String?)
     case root(radicand: MathExpressionNode, degree: MathExpressionNode?)
+    case accent(mark: String, operand: MathExpressionNode)
     case matrix(value: String?, rows: [[MathExpressionNode]])
     case largeOperator(String)
     case unknown(String?)
@@ -62,6 +64,7 @@ public indirect enum MathExpressionNode: Equatable, Codable, Sendable {
         case .scripts: return .scripts
         case .fraction: return .fraction
         case .root: return .root
+        case .accent: return .accent
         case .matrix: return .matrix
         case .largeOperator: return .largeOperator
         case .unknown: return .unknown
@@ -71,6 +74,7 @@ public indirect enum MathExpressionNode: Equatable, Codable, Sendable {
     public var value: String? {
         switch self {
         case .symbol(let value), .number(let value), .largeOperator(let value): return value
+        case .accent(let mark, _): return mark
         case .fraction(_, _, let value), .matrix(let value, _), .unknown(let value): return value
         default: return nil
         }
@@ -79,7 +83,7 @@ public indirect enum MathExpressionNode: Equatable, Codable, Sendable {
     public var children: [MathExpressionNode] {
         switch self {
         case .sequence(let children): return children
-        case .scripts(let base, _, _): return [base]
+        case .scripts(let base, _, _), .accent(_, let base): return [base]
         case .fraction(let numerator, let denominator, _): return [numerator, denominator]
         case .root(let radicand, let degree): return [radicand] + (degree.map { [$0] } ?? [])
         default: return []
@@ -140,6 +144,8 @@ public indirect enum MathExpressionNode: Equatable, Codable, Sendable {
             return numerator.isComplete && denominator.isComplete
         case .root(let radicand, let degree):
             return radicand.isComplete && (degree?.isComplete ?? true)
+        case .accent(let mark, let operand):
+            return !mark.isEmpty && operand.isComplete
         case .matrix(_, let rows):
             return !rows.isEmpty && rows.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isComplete) }
         }
@@ -179,6 +185,12 @@ public indirect enum MathExpressionNode: Equatable, Codable, Sendable {
         case .root:
             if let radicand {
                 self = .root(radicand: radicand, degree: degree)
+            } else {
+                self = .unknown(value)
+            }
+        case .accent:
+            if let value, let operand = children.first {
+                self = .accent(mark: value, operand: operand)
             } else {
                 self = .unknown(value)
             }

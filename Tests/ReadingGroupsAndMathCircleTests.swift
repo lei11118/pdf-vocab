@@ -194,6 +194,24 @@ final class MathCircleTests: XCTestCase {
         XCTAssertEqual(equation.detail(at: CGPoint(x: 40, y: 92))?.readingResult?.sourceText, "√")
     }
 
+    func testDetachedMathDotBindsToTheLetterAtTheSamePosition() throws {
+        func glyph(_ text: String, x: CGFloat, width: CGFloat, baseline: CGFloat) -> PDFTextLayout.Glyph {
+            .init(text: text, rect: CGRect(x: x, y: baseline - 2, width: width, height: 10),
+                  baseline: CGPoint(x: x, y: baseline))
+        }
+        let glyphs = [
+            glyph("˙", x: 13, width: 3, baseline: 23),
+            glyph("E", x: 10, width: 7, baseline: 20),
+            glyph("=", x: 21, width: 7, baseline: 20),
+            glyph("0", x: 30, width: 5, baseline: 20),
+        ]
+        XCTAssertTrue(NativeEquationCircleSelection.hasPositionedNotation(glyphs))
+        let result = try XCTUnwrap(NativeEquationCircleSelection.buildInlineEquation(glyphs)).whole.readingResult
+        XCTAssertEqual(result?.latex?.filter { !$0.isWhitespace }, #"\dot{E}=0"#)
+        let displaced = [glyph("˙", x: 42, width: 3, baseline: 23)] + glyphs.dropFirst()
+        XCTAssertNil(NativeEquationCircleSelection.buildInlineEquation(displaced))
+    }
+
     func testPositionedDigitsKeepSignedExponentAndSubscriptDistinct() throws {
         func glyph(_ text: String, _ x: CGFloat, _ y: CGFloat, _ height: CGFloat) -> PDFTextLayout.Glyph {
             let width: CGFloat = height < 15 ? 5 : 9
@@ -205,7 +223,7 @@ final class MathCircleTests: XCTestCase {
             glyph("1", 27, 20, 18), glyph("0", 36, 20, 18),
             glyph("−", 45, 28, 12), glyph("9", 50, 28, 12),
         ]
-        XCTAssertTrue(NativeEquationCircleSelection.hasPositionedScripts(glyphs))
+        XCTAssertTrue(NativeEquationCircleSelection.hasPositionedNotation(glyphs))
         let formula = try XCTUnwrap(NativeEquationCircleSelection.buildInlineEquation(glyphs))
         let expected = try XCTUnwrap(MathReadingService.resolve(#"x_{1}=10^{-9}"#))
         XCTAssertEqual(formula.whole.readingResult?.latex, expected.latex)
@@ -270,7 +288,7 @@ final class MathCircleTests: XCTestCase {
 
     @MainActor
     func testOriginalOpenStaxCasesSurviveTheReaderCirclePath() throws {
-        try verifyOpenStaxCircle(
+        try verifyOriginalCircle(
             pageIndex: 18,
             bounds: CGRect(x: 252, y: 585, width: 109, height: 36),
             expected: #"f(x)=\begin{cases}3x+1&x\geq2\\x^{2}&x<2\end{cases}"#,
@@ -281,20 +299,29 @@ final class MathCircleTests: XCTestCase {
     @MainActor
     func testOriginalOpenStaxFifthPowerDoesNotFlattenToAnOrdinaryDigit() throws {
         let expected = try XCTUnwrap(MathReadingService.resolve(#"f(x)=2x^{5}-4x+5"#)?.latex)
-        try verifyOpenStaxCircle(pageIndex: 34,
+        try verifyOriginalCircle(pageIndex: 34,
                                  bounds: CGRect(x: 122, y: 704, width: 87, height: 22),
                                  expected: expected,
                                  attachmentName: "OpenStax-original-fifth-power-crop")
     }
 
     @MainActor
-    private func verifyOpenStaxCircle(pageIndex: Int, bounds: CGRect, expected: String,
-                                     attachmentName: String) throws {
-        guard let url = Bundle(for: Self.self).url(forResource: "OpenStax-CalculusVolume1-OP", withExtension: "pdf") else {
-            throw XCTSkip("The reader-tools workflow fetches the original textbook from the publisher.")
+    func testOriginalParticleMechanicsRetainsTheDotAboveEnergy() throws {
+        try verifyOriginalCircle(resource: "ParticleMechanics-arxiv-v1", pageCount: 15,
+                                 pageIndex: 0, bounds: CGRect(x: 147.5, y: 682, width: 26, height: 15.5),
+                                 expected: #"\dot{E}=0"#,
+                                 attachmentName: "ParticleMechanics-original-energy-dot")
+    }
+
+    @MainActor
+    private func verifyOriginalCircle(resource: String = "OpenStax-CalculusVolume1-OP", pageCount: Int = 873,
+                                      pageIndex: Int, bounds: CGRect, expected: String,
+                                      attachmentName: String) throws {
+        guard let url = Bundle(for: Self.self).url(forResource: resource, withExtension: "pdf") else {
+            throw XCTSkip("The reader-tools workflow fetches the original PDF.")
         }
         let pdf = try XCTUnwrap(PDFDocument(url: url))
-        XCTAssertEqual(pdf.pageCount, 873)
+        XCTAssertEqual(pdf.pageCount, pageCount)
         let page = try XCTUnwrap(pdf.page(at: pageIndex))
         let view = PDFView(frame: CGRect(x: 0, y: 0, width: 645, height: 830))
         view.displayMode = .singlePage

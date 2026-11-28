@@ -14,6 +14,15 @@ final class MathReadingTests: XCTestCase {
                        #"f(x)=\begin{cases}3x+1&x\geq2\\x^{2}&x<2\end{cases}"#)
     }
 
+    func testDotAboveLetterRetainsAccentInLaTexAndAST() throws {
+        let dot = try parsed("E\u{0307}=0")
+        XCTAssertEqual(dot.latex?.filter { !$0.isWhitespace }, #"\dot{E}=0"#)
+        let ast = try XCTUnwrap(dot.ast)
+        XCTAssertEqual(findNodes(in: ast, kind: .accent).count, 1)
+        XCTAssertNotEqual(ast, try parsed("E=0").ast)
+        XCTAssertEqual(try JSONDecoder().decode(MathExpressionNode.self, from: JSONEncoder().encode(ast)), ast)
+    }
+
     func testLexiconKeepsAmbiguousLookingLettersAndGreekDistinct() {
         XCTAssertEqual(MathSymbolLexicon.chineseName(for: "×"), "乘号")
         XCTAssertEqual(MathSymbolLexicon.latex(for: "×"), "\\times")
@@ -266,6 +275,8 @@ final class MathReadingTests: XCTestCase {
         case .root(let radicand, let degree):
             matches += findNodes(in: radicand, kind: kind)
             if let degree { matches += findNodes(in: degree, kind: kind) }
+        case .accent(_, let operand):
+            matches += findNodes(in: operand, kind: kind)
         case .matrix(_, let rows):
             matches += rows.joined().flatMap { findNodes(in: $0, kind: kind) }
         case .symbol, .number, .largeOperator, .unknown:

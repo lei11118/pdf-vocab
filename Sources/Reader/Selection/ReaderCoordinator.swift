@@ -1032,7 +1032,7 @@ final class ReaderCoordinator: NSObject {
 
         let glyphs = enclosedGlyphs.map(\.element)
         let hasScannedContent = hasRasterInCircle || docScanned
-        if hasScannedContent || NativeEquationCircleSelection.hasPositionedScripts(glyphs) {
+        if hasScannedContent || NativeEquationCircleSelection.hasPositionedNotation(glyphs) {
             // The geometry scan excludes invisible OCR text. Keep vector
             // equations on image-backed pages on the native selection path.
             if let equation = NativeEquationCircleSelection.buildInlineEquation(glyphs) {
