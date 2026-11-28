@@ -220,9 +220,6 @@ final class ContextualTranslationDriver: ObservableObject {
             } else {
                 guard isCurrent(identity, generation: generation), !Task.isCancelled else { return }
                 state = .translating
-                if identity.presentation == .hover {
-                    try await Task.sleep(for: .milliseconds(150))
-                }
                 result = try await LocalContextTranslation.shared.translate(input, modelID: identity.modelID,
                                                                            backend: identity.backend)
             }
