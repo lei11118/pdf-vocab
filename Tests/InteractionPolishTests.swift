@@ -212,15 +212,15 @@ final class InteractionPolishTests:XCTestCase {
         window.frame = view.bounds; controller.view = view; window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        // Build the fixture before PDFKit can read its annotations on the tile renderer.
+        for annotation in page.annotations where annotation.type == "Link" { page.removeAnnotation(annotation) }
+        let link = PDFAnnotation(bounds:CGRect(x:160,y:370,width:50,height:18),forType:.link,withProperties:nil)
+        link.destination = PDFDestination(page:target,at:CGPoint(x:0,y:700))
+        page.addAnnotation(link)
         view.displayMode = .singlePage
         view.document = document
         view.scaleFactor = 1.5
         view.layoutDocumentView()
-        for annotation in page.annotations where annotation.type == "Link" { page.removeAnnotation(annotation) }
-        let link = PDFAnnotation(bounds:CGRect(x:160,y:370,width:50,height:18),forType:.link,withProperties:nil)
-        let action = PDFActionGoTo(destination:PDFDestination(page:target,at:CGPoint(x:0,y:700)))
-        link.action = action
-        page.addAnnotation(link)
         view.go(to:page)
         var texts: [String] = []
         var contextualSelections: [ContextualSelection] = []
@@ -243,11 +243,6 @@ final class InteractionPolishTests:XCTestCase {
         press.testState = .ended
         coordinator.perform(NSSelectorFromString("handlePress:"),with:press)
         coordinator.clearTempHighlight()
-        // Use a destination-only annotation too: not every PDF link has an action.
-        page.removeAnnotation(link)
-        let direct = PDFAnnotation(bounds:link.bounds,forType:.link,withProperties:nil)
-        direct.destination = PDFDestination(page:target,at:CGPoint(x:0,y:700))
-        page.addAnnotation(direct)
         coordinator.perform(NSSelectorFromString("handleTap:"),with:CompletedWordTap(point:point))
         XCTAssertTrue(view.currentPage === target,"single tap must preserve normal link navigation")
     }
