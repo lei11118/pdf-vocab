@@ -166,12 +166,35 @@ struct NativeEquationCircleSelection {
                     fractions: [], inlineGlyphs: glyphs + radicalGlyphs)
     }
 
-    // Large parentheses may be drawn as two glyphs, and ordinary digits can be
-    // raised by a separate PDF text matrix. Preserve their source boxes for taps.
+    static func hasPositionedScripts(_ glyphs: [PDFTextLayout.Glyph]) -> Bool {
+        guard let equal = glyphs.first(where: { $0.text == "=" }) else { return false }
+        return glyphs.contains { glyph in
+            abs(glyph.baseline.y - equal.baseline.y) > max(1.5, equal.rect.height * 0.20)
+                && glyph.rect.height <= equal.rect.height * 0.95
+        }
+    }
+
+    static func buildPositionedScripts(_ glyphs: [PDFTextLayout.Glyph]) -> Self? {
+        guard glyphs.count <= 64, let equal = glyphs.first(where: { $0.text == "=" }) else { return nil }
+        var input = glyphs.sorted { $0.rect.midX < $1.rect.midX }
+        if input.last?.text == "." { input.removeLast() }
+        guard let layout = inlineLayout(input, baseline: equal.baseline.y, fontHeight: equal.rect.height) else { return nil }
+        let surface = layout.map(\.text).joined()
+        guard let latex = NativeFractionReadingSelection.safeParserText(surface),
+              let result = MathReadingService.resolve(latex), result.status == .parsedText else { return nil }
+        let original = MathReadingResult(sourceText: surface, latex: result.latex, unicode: result.unicode,
+                                         explanation: result.explanation, status: result.status, ast: result.ast)
+        let region = input.reduce(CGRect.null) { $0.union($1.rect) }
+        return Self(whole: FormulaCircleDetail(region: region, result: original),
+                    fractions: [], inlineGlyphs: input)
+    }
+
+    // Recover positioned scripts before PDFKit flattens the glyphs into reading order.
     static func inlineLayout(_ glyphs: [PDFTextLayout.Glyph], baseline: CGFloat,
                                      fontHeight: CGFloat) -> [PDFTextLayout.Glyph]? {
         let baselineTolerance = max(1.5, fontHeight * 0.20)
-        let digits = Dictionary(uniqueKeysWithValues: zip("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹"))
+        let raised = Dictionary(uniqueKeysWithValues: zip("0123456789+−-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻"))
+        let lowered = Dictionary(uniqueKeysWithValues: zip("0123456789+−-", "₀₁₂₃₄₅₆₇₈₉₊₋₋"))
         var pending = glyphs.sorted { $0.rect.midX < $1.rect.midX }
         var output: [PDFTextLayout.Glyph] = []
         while let first = pending.first {
@@ -192,15 +215,26 @@ struct NativeEquationCircleSelection {
             } else if abs(first.baseline.y - baseline) <= baselineTolerance {
                 text = first.text
             } else {
-                let rise = first.baseline.y - baseline
-                guard let last = output.last, let base = last.text.last,
-                      base.isLetter || base.isNumber || ")]".contains(base),
-                      rise > baselineTolerance, rise <= fontHeight * 0.9,
+                let offset = first.baseline.y - baseline
+                let script = offset > 0 ? raised : lowered
+                guard let last = output.last, let preceding = last.text.last,
+                      abs(offset) <= fontHeight * 0.9,
                       first.rect.height <= fontHeight * 0.95,
-                      first.rect.minX - last.rect.maxX <= fontHeight * 0.36,
-                      let digit = first.text.first, first.text.count == 1,
-                      let superscript = digits[digit] else { return nil }
-                text = String(superscript)
+                      (-fontHeight * 0.18...fontHeight * 0.36).contains(first.rect.minX - last.rect.maxX),
+                      first.text.count == 1, let value = first.text.first,
+                      let positioned = script[value] else { return nil }
+                let previousOffset = last.baseline.y - baseline
+                if abs(previousOffset) > baselineTolerance {
+                    guard abs(previousOffset - offset) <= baselineTolerance,
+                          script.values.contains(preceding), value.isNumber else { return nil }
+                } else {
+                    guard preceding.isLetter || preceding.isNumber || ")]".contains(preceding) else { return nil }
+                }
+                if !value.isNumber {
+                    guard let next = pending.first, next.text.count == 1, next.text.first?.isNumber == true,
+                          abs(next.baseline.y - first.baseline.y) <= baselineTolerance else { return nil }
+                }
+                text = String(positioned)
             }
             output.append(.init(text: text, rect: bounds, baseline: first.baseline))
         }

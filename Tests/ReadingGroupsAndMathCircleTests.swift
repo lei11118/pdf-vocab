@@ -194,6 +194,27 @@ final class MathCircleTests: XCTestCase {
         XCTAssertEqual(equation.detail(at: CGPoint(x: 40, y: 92))?.readingResult?.sourceText, "√")
     }
 
+    func testPositionedDigitsKeepSignedExponentAndSubscriptDistinct() throws {
+        func glyph(_ text: String, _ x: CGFloat, _ y: CGFloat, _ height: CGFloat) -> PDFTextLayout.Glyph {
+            let width: CGFloat = height < 15 ? 5 : 9
+            return .init(text: text, rect: CGRect(x: x, y: y - 3, width: width, height: height),
+                         baseline: CGPoint(x: x, y: y))
+        }
+        let glyphs = [
+            glyph("x", 0, 20, 18), glyph("1", 9, 15, 12), glyph("=", 16, 20, 18),
+            glyph("1", 27, 20, 18), glyph("0", 36, 20, 18),
+            glyph("−", 45, 28, 12), glyph("9", 50, 28, 12),
+        ]
+        XCTAssertTrue(NativeEquationCircleSelection.hasPositionedScripts(glyphs))
+        let formula = try XCTUnwrap(NativeEquationCircleSelection.buildPositionedScripts(glyphs))
+        let expected = try XCTUnwrap(MathReadingService.resolve(#"x_{1}=10^{-9}"#))
+        XCTAssertEqual(formula.whole.readingResult?.latex, expected.latex)
+        XCTAssertEqual(formula.whole.readingResult?.sourceText, "x₁=10⁻⁹")
+        XCTAssertEqual(formula.detail(at: CGPoint(x: 52, y: 32))?.readingResult?.sourceText, "9")
+        XCTAssertNil(NativeEquationCircleSelection.buildPositionedScripts(Array(glyphs.dropLast())),
+                     "A clipped exponent must not produce syntactically plausible LaTeX")
+    }
+
     @MainActor
     func testNativePiecewiseRowsPreserveExponentAndRejectMissingCondition() throws {
         let document = try XCTUnwrap(PDFDocument(data: HumanReadingAuditFixture.piecewisePDF()))

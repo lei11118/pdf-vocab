@@ -1029,6 +1029,17 @@ final class ReaderCoordinator: NSObject {
             return
         }
 
+        let glyphs = enclosedGlyphs.map(\.element)
+        if NativeEquationCircleSelection.hasPositionedScripts(glyphs) {
+            if let equation = NativeEquationCircleSelection.buildPositionedScripts(glyphs) {
+                beginFormulaSelection(equation.whole, on: page, detailAt: equation.detail(at:))
+                finishFormulaCircle()
+            } else if !presentUnverifiedFormula(on: page, circle: circle, displayBox: pdfView.displayBox) {
+                onFormulaCircleOutcome?("请圈住公式及全部上下标。")
+            }
+            return
+        }
+
         if let first = enclosedGlyphs.first?.element {
             let seed = CGPoint(x: first.rect.midX, y: first.rect.midY)
             if let line = SelectionGeometry.nativeMathLine(on: page, at: seed),
@@ -1044,7 +1055,6 @@ final class ReaderCoordinator: NSObject {
             }
             // A formula can be embedded inside a prose line. Map exactly the
             // enclosed glyphs and disallow holes or independent baseline rows.
-            let glyphs = enclosedGlyphs.map(\.element)
             let bounds = glyphs.reduce(CGRect.null) { $0.union($1.rect) }
             let sameVisualLine = bounds.height <= (glyphs.map { $0.rect.height }.max() ?? 0) * 1.65
             if sameVisualLine,
