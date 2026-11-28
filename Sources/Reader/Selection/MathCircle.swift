@@ -258,6 +258,7 @@ enum ScannedFormulaReading {
            digit.text.count == 1, let character = digit.text.first, "0123456789".contains(character) {
             return character
         }
+        if let printed = PrintedMathDigit.recognize(crop) { return printed }
         guard !Task.isCancelled, let baseline = ScanBaseline(glyphs: nearby),
               let reference = nearby.first(where: { "0123456789".contains($0.text) && baseline.acceptsBase($0) }),
               let anchor = bitmapCrop(image, bounds: reference.bounds) else { return nil }
