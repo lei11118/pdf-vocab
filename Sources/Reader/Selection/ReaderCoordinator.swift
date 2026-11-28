@@ -192,6 +192,7 @@ final class ReaderCoordinator: NSObject {
     private struct ActiveFormulaSelection {
         let page: PDFPage
         let whole: FormulaCircleDetail
+        let originalCrop: UIImage?
         let detailAt: (CGPoint) -> FormulaCircleDetail?
         var selectedRegion: CGRect
     }
@@ -1107,7 +1108,7 @@ final class ReaderCoordinator: NSObject {
 
     private func beginFormulaSelection(_ whole: FormulaCircleDetail, on page: PDFPage,
                                        detailAt: @escaping (CGPoint) -> FormulaCircleDetail?) {
-        activeFormulaSelection = ActiveFormulaSelection(page: page, whole: whole, detailAt: detailAt,
+        activeFormulaSelection = ActiveFormulaSelection(page: page, whole: whole, originalCrop: nil, detailAt: detailAt,
                                                         selectedRegion: whole.region)
         applyFormulaDetail(whole)
     }
@@ -1134,10 +1135,16 @@ final class ReaderCoordinator: NSObject {
             applySelection(selection, src: detail.isGlyph ? "math-glyph" : "math-formula",
                            preservesNativeMathParent: true, verifiedFractionDetail: detail.fractionDetail,
                            explicitMathResult: detail.readingResult, mathHighlightRegion: detail.region)
-        } else if let result = detail.readingResult, let page = activeFormulaSelection?.page {
-            let crop = detail.region.insetBy(dx: -2, dy: -2).intersection(page.bounds(for: .mediaBox))
-            updateFormulaWithCrop(result, image: renderMathCrop(on: page, crop: crop),
-                                  on: page, region: detail.region)
+        } else if let result = detail.readingResult, let active = activeFormulaSelection {
+            let image: UIImage?
+            if detail.region == active.whole.region, let originalCrop = active.originalCrop {
+                image = originalCrop
+            } else {
+                let displayBox = pdfView?.displayBox ?? .mediaBox
+                let crop = detail.region.insetBy(dx: -2, dy: -2).intersection(active.page.bounds(for: displayBox))
+                image = renderMathCrop(on: active.page, crop: crop)
+            }
+            updateFormulaWithCrop(result, image: image, on: active.page, region: detail.region)
         }
     }
 
@@ -1211,7 +1218,7 @@ final class ReaderCoordinator: NSObject {
             let result = ScannedFormulaReading.readingResult(for: candidate)
             if result.status == .parsedOCR, case let .fraction(numerator, denominator) = candidate {
                 let whole = FormulaCircleDetail(region: crop, result: result)
-                self.activeFormulaSelection = ActiveFormulaSelection(page: page, whole: whole, detailAt: { point in
+                self.activeFormulaSelection = ActiveFormulaSelection(page: page, whole: whole, originalCrop: image, detailAt: { point in
                     Self.scannedFractionDetail(at: point, crop: crop, rows: [numerator, denominator])
                 }, selectedRegion: crop)
             }

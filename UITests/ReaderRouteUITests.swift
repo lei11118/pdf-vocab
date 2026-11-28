@@ -611,6 +611,14 @@ extension ReaderRouteUITests {
         XCTAssertEqual(XCTWaiter.wait(for: [digitVisible], timeout: 20), .completed,
                        "Tapping the denominator digit replaces the formula card with the exact symbol")
         attachAuditScreenshot("formula-circle-follow-up-exact-digit", app: app)
+
+        let whole = app.buttons["math-card-select-whole"]
+        XCTAssertTrue(whole.waitForExistence(timeout: 5))
+        whole.tap()
+        XCTAssertEqual(source.label, "(73)/(91)")
+        XCTAssertEqual(app.staticTexts["math-card-latex"].firstMatch.label, "\\frac{73}{91}")
+        XCTAssertTrue(app.images["math-card-original-crop"].firstMatch.exists)
+        attachAuditScreenshot("formula-circle-restored-original-and-rendered-fraction", app: app)
     }
 
     @objc func testSchrodingerCirclePreservesRasterWithoutFlatteningFractions() throws {
