@@ -212,11 +212,17 @@ final class ReaderRouteUITests:XCTestCase {
         let document = app.buttons.containing(.staticText,identifier:"Reader-route-audit").firstMatch
         if document.waitForExistence(timeout:10) { document.tap() }
         XCTAssertTrue(app.buttons["更多"].waitForExistence(timeout:30))
+        let sideActions: Set<String> = ["全文搜索", "目录与书签", "生词本", "知识图谱", "词频分析"]
         for writing in [false,true] {
             if writing { app.buttons["标记模式"].tap() }
             for label in ["全文搜索","目录与书签","生词本","弧形工具设置","知识图谱","词频分析","页面缩略图","设置","清空本页手写"] {
-                app.buttons["更多"].tap()
-                let action = app.cells.buttons[label].firstMatch
+                let action: XCUIElement
+                if sideActions.contains(label) {
+                    action = app.buttons[label].firstMatch
+                } else {
+                    app.buttons["更多"].tap()
+                    action = app.cells.buttons[label].firstMatch
+                }
                 XCTAssertTrue(action.waitForExistence(timeout:5),label)
                 action.tap()
                 let close = app.buttons["关闭窗口"].firstMatch
@@ -650,13 +656,11 @@ extension ReaderRouteUITests {
         XCTAssertTrue(search.waitForExistence(timeout: 20))
 
         for marking in [false, true] {
-            if marking {
-                app.buttons["标记模式"].tap()
-                app.buttons["reader.more-menu"].tap()
-                app.cells.buttons["全文搜索"].firstMatch.tap()
-            } else {
-                search.tap()
+            if marking { app.buttons["标记模式"].tap() }
+            for tool in ["全文搜索", "目录与书签", "生词本", "知识图谱", "词频分析"] {
+                XCTAssertTrue(app.buttons[tool].firstMatch.isHittable, "Direct action: \(tool), marking=\(marking)")
             }
+            search.tap()
             let field = app.textFields["在文档中搜索"].firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 10))
             let before = try XCTUnwrap(waitForAudit(observer, timeout: 10) { $0["scrollY"] is Double }?["scrollY"] as? Double)
@@ -674,14 +678,11 @@ extension ReaderRouteUITests {
             XCTAssertTrue(close.exists)
             XCTAssertLessThan(field.frame.maxX, close.frame.minX, "Search input leaves room for the close button")
             attachAuditScreenshot(marking ? "sidebar-scroll-marking" : "sidebar-scroll-reading", app: app)
-            if marking {
-                closeReaderPanel(in: app, title: "全文搜索")
-            } else {
-                XCTAssertTrue(search.isHittable, "The open panel leaves its sidebar action accessible")
-                search.tap()
-                let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: field)
-                XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed)
-            }
+            XCTAssertTrue(search.isHittable, "The open panel leaves its sidebar action accessible")
+            search.tap()
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: field)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed)
+
         }
     }
 
@@ -748,8 +749,7 @@ extension ReaderRouteUITests {
         attachAuditScreenshot("synthetic-searchable-pdf-live-context-translation-state", app: app)
 
         closeReaderWindow(in: app)
-        app.buttons["reader.more-menu"].tap()
-        app.cells.buttons["全文搜索"].tap()
+        app.buttons["全文搜索"].firstMatch.tap()
         XCTAssertTrue(app.textFields["在文档中搜索"].waitForExistence(timeout: 10))
         closeReaderPanel(in: app, title: "全文搜索")
         XCTAssertTrue(app.buttons["reader.page-indicator"].exists, "Closing search leaves the production Reader open")

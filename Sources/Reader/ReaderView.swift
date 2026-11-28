@@ -281,7 +281,7 @@ struct ReaderView: View {
                     Button("取消") { confirmClearInk = false }
                 }.padding()
             }
-            .environment(\.readerPanelTrailingInset, !focusMode && !markMode ? 64 : 0)
+            .environment(\.readerPanelTrailingInset, focusMode ? 0 : 64)
             .onChange(of: layoutMode) { _, mode in
                 readerHandle.coordinator?.setLayoutMode(mode)
             }
@@ -483,7 +483,7 @@ struct ReaderView: View {
                 dockLayer
             }
             .overlay(alignment: .trailing) {
-                if !focusMode && !markMode { readerActionRail }
+                if !focusMode { readerActionRail }
             }
             .overlay {
                 ReaderSafeAreaGaussianBlurOverlay(
@@ -610,11 +610,6 @@ struct ReaderView: View {
                     } label: {
                         Label(formulaCircleActive ? "退出圈识公式" : "圈识公式", systemImage: "lasso")
                     }
-                    Button("全文搜索") { showSearch = true }
-                    Button("目录与书签") { showOutline = true }
-                    Button("生词本") { showVocab = true }
-                    Button("知识图谱") { showGraph = true }
-                    Button("词频分析") { showAnalyze = true }
                     Divider()
                     Toggle(isOn: $nightMode) {
                         Label("夜间模式", systemImage: "moon.fill")
