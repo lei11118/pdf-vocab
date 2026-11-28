@@ -236,7 +236,7 @@ enum OCRCharacterRefiner {
                                             fallback: boxes.isEmpty ? .noTrustedCharacterBoxes : nil)
     }
 
-    private static func fastEvidence(in image: CGImage,
+    static func fastEvidence(in image: CGImage,
                                      roi: CGRect) throws -> [OCRCharacterFastObservationEvidence] {
         if Task.isCancelled { throw OCRCharacterRefinementError.cancelled }
         let request = VNRecognizeTextRequest()

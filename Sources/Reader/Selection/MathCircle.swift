@@ -101,9 +101,25 @@ final class MathCircleGesture: UIGestureRecognizer {
 
 /// Recognizes simple scanned expressions and keeps raster output marked for review.
 enum ScannedFormulaReading {
+    struct FractionRowImage {
+        let image: CGImage
+        let bounds: CGRect
+    }
+
+    struct RecognizedRow: Sendable {
+        let text: String
+        let bounds: CGRect
+        let glyphs: [Glyph]
+
+        struct Glyph: Sendable {
+            let text: String
+            let bounds: CGRect
+        }
+    }
+
     enum Candidate: Sendable {
         case oneLine(String)
-        case fraction(numerator: String, denominator: String)
+        case fraction(numerator: RecognizedRow, denominator: RecognizedRow)
         case uncertain
     }
 
@@ -146,7 +162,9 @@ enum ScannedFormulaReading {
         let text: String?
         switch candidate {
         case .uncertain: text = nil
-        case .fraction(let numerator, let denominator):
+        case .fraction(let top, let bottom):
+            let numerator = top.text
+            let denominator = bottom.text
             let source = "(\(numerator))/(\(denominator))"
             text = source
             if isFractionRow(numerator), isFractionRow(denominator),
@@ -175,16 +193,16 @@ enum ScannedFormulaReading {
         text.range(of: #"^[+−-]?[0-9]{1,12}(\.[0-9]{1,8})?$"#, options: .regularExpression) != nil
     }
 
-    private static func recognizeFractionRow(_ image: CGImage) -> String? {
-        let width = image.width
-        let height = image.height
+    private static func recognizeFractionRow(_ row: FractionRowImage) -> RecognizedRow? {
+        let width = row.image.width
+        let height = row.image.height
         let margin = max(6, height / 4)
         guard let context = CGContext(data: nil, width: width + 2 * margin, height: height + 2 * margin,
             bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
             bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
-        context.draw(image, in: CGRect(x: margin, y: margin, width: width, height: height))
+        context.draw(row.image, in: CGRect(x: margin, y: margin, width: width, height: height))
         guard let padded = context.makeImage() else { return nil }
 
         let request = VNRecognizeTextRequest()
@@ -194,16 +212,45 @@ enum ScannedFormulaReading {
         guard (try? VNImageRequestHandler(cgImage: padded).perform([request])) != nil,
               let lines = request.results, lines.count == 1, let line = lines.first,
               let first = line.topCandidates(1).first, first.confidence >= 0.75 else { return nil }
-        let surface = first.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = first.string
+        let surface = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // Require the observation to cover the crop, including a possible leading sign.
         guard line.boundingBox.width * CGFloat(context.width) >= CGFloat(width) * 0.78,
               isFractionRow(surface) else { return nil }
-        return surface.replacingOccurrences(of: "−", with: "-")
+        // Accurate Vision observations are word-sized. Use the existing
+        // fast character pass only when its reading matches the accurate text.
+        let horizontalPadding = CGFloat(margin) / CGFloat(width) * row.bounds.width
+        let verticalPadding = CGFloat(margin) / CGFloat(height) * row.bounds.height
+        let paddedBounds = row.bounds.insetBy(dx: -horizontalPadding, dy: -verticalPadding)
+        let glyphs = fractionGlyphs(in: padded, paddedBounds: paddedBounds, rowBounds: row.bounds, text: surface)
+        return RecognizedRow(text: surface.replacingOccurrences(of: "−", with: "-"), bounds: row.bounds, glyphs: glyphs)
+    }
+
+    private static func fractionGlyphs(in padded: CGImage, paddedBounds: CGRect,
+                                       rowBounds: CGRect, text: String) -> [RecognizedRow.Glyph] {
+        if text.count == 1 { return [.init(text: text, bounds: rowBounds)] }
+        guard let observed = try? OCRCharacterRefiner.fastEvidence(in: padded, roi: paddedBounds),
+              observed.count == 1, let first = observed.first, first.confidence >= 0.55,
+              first.text == text, first.characters.count == text.count else { return [] }
+        let glyphs = first.characters.compactMap { evidence -> RecognizedRow.Glyph? in
+            guard let text = evidence.fastSpan.substring(in: first.text), let box = evidence.pageRect?.cgRect
+            else { return nil }
+            let clipped = box.intersection(rowBounds)
+            guard !clipped.isNull, !clipped.isEmpty,
+                  clipped.width >= box.width * 0.7, clipped.height >= box.height * 0.7 else { return nil }
+            return .init(text: text, bounds: clipped)
+        }
+        guard glyphs.count == first.characters.count,
+              zip(glyphs, glyphs.dropFirst()).allSatisfy({ lhs, rhs in
+                  lhs.bounds.midX < rhs.bounds.midX &&
+                      max(0, lhs.bounds.maxX - rhs.bounds.minX) < min(lhs.bounds.width, rhs.bounds.width) * 0.2
+              }) else { return [] }
+        return glyphs
     }
 
     /// Finds one isolated full-width fraction bar and two bands of ink.
     /// The strict bounds reject nearby text, multi-line equations and nested bars.
-    static func stackedFractionRows(in image: CGImage) -> (numerator: CGImage, denominator: CGImage)? {
+    static func stackedFractionRows(in image: CGImage) -> (numerator: FractionRowImage, denominator: FractionRowImage)? {
         let scale = min(1, 540 / CGFloat(max(image.width, image.height)))
         let width = Int(CGFloat(image.width) * scale)
         let height = Int(CGFloat(image.height) * scale)
@@ -261,7 +308,12 @@ enum ScannedFormulaReading {
             let upright = context.makeImage(),
             let top = upright.cropping(to: numerator), let bottom = upright.cropping(to: denominator)
             else { return nil }
-            return (top, bottom)
+            func rowImage(_ image: CGImage, _ pixels: CGRect) -> FractionRowImage {
+                let normalized = CGRect(x: pixels.minX / CGFloat(width), y: 1 - pixels.maxY / CGFloat(height),
+                                        width: pixels.width / CGFloat(width), height: pixels.height / CGFloat(height))
+                return FractionRowImage(image: image, bounds: normalized)
+            }
+            return (rowImage(top, numerator), rowImage(bottom, denominator))
         }
     }
 

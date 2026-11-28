@@ -131,12 +131,22 @@ final class MathCircleTests: XCTestCase {
 
         let image = try makeImage(withTrailingText: false)
         let rows = try XCTUnwrap(ScannedFormulaReading.stackedFractionRows(in: image))
-        XCTAssertLessThan(rows.numerator.width, 122)
-        XCTAssertLessThan(rows.denominator.width, 122)
+        XCTAssertLessThan(rows.numerator.image.width, 122)
+        XCTAssertLessThan(rows.denominator.image.width, 122)
         let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: image))
         let result = ScannedFormulaReading.readingResult(for: candidate)
         XCTAssertEqual(result.status, .parsedOCR)
         XCTAssertEqual(result.latex, #"\frac{73}{91}"#)
+        guard case let .fraction(numerator, denominator) = candidate else { return XCTFail("Expected two OCR rows") }
+        XCTAssertGreaterThan(numerator.bounds.minY, denominator.bounds.maxY)
+        let rightDigit = try XCTUnwrap(denominator.glyphs.last)
+        let crop = CGRect(x: 100, y: 200, width: 210, height: 150)
+        let hit = CGPoint(x: crop.minX + rightDigit.bounds.midX * crop.width,
+                          y: crop.minY + rightDigit.bounds.midY * crop.height)
+        let detail = try XCTUnwrap(ReaderCoordinator.scannedFractionDetail(at: hit, crop: crop,
+                                                                          rows: [numerator, denominator]))
+        XCTAssertTrue(detail.isGlyph)
+        XCTAssertEqual(detail.readingResult?.sourceText, "1")
         XCTAssertNil(ScannedFormulaReading.stackedFractionRows(in: try makeImage(withTrailingText: true)))
     }
 
