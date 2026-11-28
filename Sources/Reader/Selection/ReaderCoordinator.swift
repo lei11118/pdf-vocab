@@ -39,7 +39,7 @@ final class ReaderCoordinator: NSObject {
 
     // MARK: - 选区状态
 
-    private var annotations: [String: (page: PDFPage, annotation: PDFAnnotation)] = [:]
+    private let selectionHighlight = CAShapeLayer()
     private var rects: [(page: PDFPage, rect: CGRect)] = []
 
     // v0.7.0:永久加亮(生词本)层——与临时选区层分开管理
@@ -276,6 +276,7 @@ final class ReaderCoordinator: NSObject {
     }
 
     deinit {
+        selectionHighlight.removeFromSuperlayer()
         if let nativeInkObserver { NotificationCenter.default.removeObserver(nativeInkObserver) }
         autoscrollLink?.invalidate()
         scrollObservers.forEach { $0.invalidate() }
@@ -2624,36 +2625,42 @@ final class ReaderCoordinator: NSObject {
 
     /// 差量应用高亮(v0.11.0 抽出:文字层选区与 OCR 词框共用)。
     private func applyHighlightDesired(_ desired: [String: (page: PDFPage, rect: CGRect)], rejected: Int, t0: CFAbsoluteTime) {
-        let staleKeys = annotations.keys.filter { desired[$0] == nil }
-        for key in staleKeys {
-            if let entry = annotations.removeValue(forKey: key) {
-                entry.page.removeAnnotation(entry.annotation)
-            }
-        }
-        for (key, entry) in desired where annotations[key] == nil {
-            // v0.8.3:选区显示矩形(±扩边)——与拖柄摆放共用同一来源(HandleMetrics.displayRect)
-            let annotation = PDFAnnotation(
-                bounds: HandleMetrics.displayRect(entry.rect),
-                forType: .highlight,
-                withProperties: nil
-            )
-            annotation.color = UIColor.systemBlue.withAlphaComponent(0.35)
-            entry.page.addAnnotation(annotation)
-            annotations[key] = (entry.page, annotation)
-        }
-        // v0.8.3:写回**显示矩形**——拖柄(竖线中线=高亮边缘)与生词本存储都读这一份
         rects = desired.values.map { ($0.page, HandleMetrics.displayRect($0.rect)) }
+        refreshSelectionHighlight()
 
         let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
         DiagLog.log(String(format: "hl: lines=%d ms=%.0f rej=%d", desired.count, ms, rejected))
     }
 
     func clearTempHighlight() {
-        for (_, entry) in annotations {
-            entry.page.removeAnnotation(entry.annotation)
-        }
-        annotations.removeAll()
         rects.removeAll()
+        selectionHighlight.removeFromSuperlayer()
+        selectionHighlight.path = nil
+    }
+
+    // Selection rectangles belong to the view. PDFKit may be drawing tiles
+    // on another thread while the user moves or clears a selection.
+    private func refreshSelectionHighlight() {
+        guard let pdfView, !rects.isEmpty else { return }
+        let path = CGMutablePath()
+        for entry in rects {
+            let box = pdfView.convert(entry.rect, from: entry.page)
+            if box.intersects(pdfView.bounds) { path.addRect(box) }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        selectionHighlight.frame = pdfView.bounds
+        selectionHighlight.path = path
+        selectionHighlight.fillColor = UIColor.systemBlue.withAlphaComponent(0.35).cgColor
+        if selectionHighlight.superlayer !== pdfView.layer {
+            selectionHighlight.name = "reader-selection-highlight"
+            if let handleLayer = startHandle?.layer, handleLayer.superlayer === pdfView.layer {
+                pdfView.layer.insertSublayer(selectionHighlight, below: handleLayer)
+            } else {
+                pdfView.layer.addSublayer(selectionHighlight)
+            }
+        }
+        CATransaction.commit()
     }
 
     private func clearSelection(notifySelection: Bool = true) {
@@ -3403,6 +3410,7 @@ final class ReaderCoordinator: NSObject {
     }
 
     private func refreshHandles() {
+        refreshSelectionHighlight()
         (pdfView as? VocabPDFView)?.refreshLinkOutlines()
         guard let pdfView, let (page, lineRects) = orderedSelectionRects(),
               let firstLine = lineRects.first, let lastLine = lineRects.last else {

@@ -408,12 +408,13 @@ final class ContextOCRSelectionTests: XCTestCase {
                                                         rect: CGRect(x: 290, y: 130, width: 48, height: 22))
                                        ])
         let eventCountBeforeRefresh = events.count
-        let highlightBoundsBeforeRefresh = fixture.page.annotations.map(\.bounds)
+        let highlightBoundsBeforeRefresh = (fixture.view.layer.sublayers?.first { $0.name == "reader-selection-highlight" } as? CAShapeLayer)?.path?.boundingBoxOfPath
+        XCTAssertNotNil(highlightBoundsBeforeRefresh)
         XCTAssertTrue(coordinator.installContextOCRPage(replacement, generation: 7))
         coordinator.ocrDidFinish()
         XCTAssertEqual(events.count, eventCountBeforeRefresh,
                        "Installing results and finishing legacy OCR are cache-only")
-        XCTAssertEqual(fixture.page.annotations.map(\.bounds), highlightBoundsBeforeRefresh,
+        XCTAssertEqual((fixture.view.layer.sublayers?.first { $0.name == "reader-selection-highlight" } as? CAShapeLayer)?.path?.boundingBoxOfPath, highlightBoundsBeforeRefresh,
                        "A cache refresh must not move the active blue OCR selection")
 
         press.point = fixture.view.convert(CGPoint(x: 175, y: 190), from: fixture.page)
@@ -740,7 +741,9 @@ final class ContextOCRSelectionTests: XCTestCase {
         let pinned = try XCTUnwrap(events.compactMap { $0 }.last?.contextual)
         XCTAssertEqual(pinned.displaySurface, "charge")
         let eventCount = events.count
-        let highlightBounds = fixture.page.annotations.map(\.bounds)
+        let highlightBounds = (fixture.view.layer.sublayers?.first { $0.name == "reader-selection-highlight" } as? CAShapeLayer)?.path?.boundingBoxOfPath
+
+        XCTAssertNotNil(highlightBounds)
 
         let baseLine = try XCTUnwrap(base.lines.first)
         let token = try XCTUnwrap(baseLine.tokens.first).withGeometryQuality(.verifiedCharacter)
@@ -761,7 +764,7 @@ final class ContextOCRSelectionTests: XCTestCase {
                                           lines: [verifiedLine])
         XCTAssertTrue(coordinator.installContextOCRPage(verifiedPage, generation: 41))
         XCTAssertEqual(events.count, eventCount, "A cache-only refined install must not emit selection callbacks")
-        XCTAssertEqual(fixture.page.annotations.map(\.bounds), highlightBounds,
+        XCTAssertEqual((fixture.view.layer.sublayers?.first { $0.name == "reader-selection-highlight" } as? CAShapeLayer)?.path?.boundingBoxOfPath, highlightBounds,
                        "Refining geometry must not move the active selection highlight")
 
         coordinator.dismissSelection()
