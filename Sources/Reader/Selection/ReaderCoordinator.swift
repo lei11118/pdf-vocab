@@ -1255,10 +1255,11 @@ final class ReaderCoordinator: NSObject {
         guard glyph != nil || permitsWholeRow else { return nil }
         let text = glyph?.text ?? row.text
         let rect = pageRect(glyph?.bounds ?? row.bounds)
-        let latex = glyph == nil ? ScannedFormulaReading.fractionRowLatex(text) : MathSymbolReading.detail(text).latex
+        let symbol = glyph.map { MathSymbolReading.detail($0.text) }
+        let latex = symbol?.latex ?? ScannedFormulaReading.fractionRowLatex(text)
         let reading = MathReadingResult(sourceText: text, latex: latex,
-                                         unicode: text, explanation: "扫描识别结果，请对照原图核对。",
-                                         status: .parsedOCR, ast: nil)
+                                         unicode: text, explanation: symbol?.explanation ?? "扫描识别结果，请对照原图核对。",
+                                         status: .parsedOCR, ast: symbol?.ast)
         return FormulaCircleDetail(region: rect, result: reading, isGlyph: glyph != nil)
     }
 

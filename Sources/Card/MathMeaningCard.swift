@@ -36,8 +36,8 @@ enum MathSymbolReading {
             return MathReadingResult(sourceText: glyph, latex: result.latex, unicode: glyph,
                                      explanation: explanation, status: result.status, ast: result.ast)
         }
-        if glyph == "²" || glyph == "³" || glyph == "¹" || glyph == "⁰" {
-            let value = ["²": "2", "³": "3", "¹": "1", "⁰": "0"][glyph]!
+        if glyph.unicodeScalars.count == 1, let scalar = glyph.unicodeScalars.first,
+           let value = MathReadingService.superscriptValue(for: scalar) {
             return MathReadingResult(sourceText: glyph,
                                      latex: "{}^{\(value)}",
                                      unicode: glyph,

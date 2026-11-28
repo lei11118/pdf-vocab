@@ -544,7 +544,7 @@ public enum MathReadingService {
         }
     }
 
-    private static func superscriptValue(for scalar: Unicode.Scalar) -> String? {
+    static func superscriptValue(for scalar: Unicode.Scalar) -> String? {
         switch scalar {
         case "⁰": return "0"; case "¹": return "1"; case "²": return "2"; case "³": return "3"
         case "⁴": return "4"; case "⁵": return "5"; case "⁶": return "6"; case "⁷": return "7"

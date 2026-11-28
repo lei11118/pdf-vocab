@@ -193,6 +193,11 @@ enum ScannedFormulaReading {
         }
         let relationText = restoreApproximateRelations(in: text, image: image, glyphs: &glyphs)
         let surface = restoreRaisedNumbers(in: relationText, glyphs: glyphs)
+        if surface != relationText {
+            glyphs = zip(surface.filter { !$0.isWhitespace }, glyphs).map {
+                .init(text: String($0.0), bounds: $0.1.bounds)
+            }
+        }
         let bounds = glyphs.reduce(observationBounds) { $0.union($1.bounds) }
         return .oneLine(RecognizedRow(text: surface, bounds: bounds, glyphs: glyphs))
     }

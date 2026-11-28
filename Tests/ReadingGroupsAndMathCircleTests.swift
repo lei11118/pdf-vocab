@@ -245,7 +245,8 @@ final class MathCircleTests: XCTestCase {
         let detail = try XCTUnwrap(ReaderCoordinator.scannedFractionDetail(at: CGPoint(x: glyph.bounds.midX, y: glyph.bounds.midY),
             crop: CGRect(x: 0, y: 0, width: 1, height: 1), rows: [line], permitsWholeRow: false))
         XCTAssertTrue(detail.isGlyph)
-        XCTAssertTrue(["2", "²"].contains(try XCTUnwrap(detail.readingResult?.sourceText)))
+        XCTAssertEqual(detail.readingResult?.sourceText, "²")
+        XCTAssertEqual(detail.readingResult?.latex, "{}^{2}")
 
         let bitmap = try XCTUnwrap(image.cgImage)
         let misread = ScannedFormulaReading.alignedSingleLine("100 = 10*", image: bitmap,
