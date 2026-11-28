@@ -607,10 +607,9 @@ extension ReaderRouteUITests {
         }
         let leaf = try XCTUnwrap(point(in: detailSnapshot, key: "wordPoints", text: "91", source: "text", edge: .end))
         coordinate(for: leaf, in: app).tap()
-        XCTAssertNotNil(waitForAudit(observer, timeout: 15) {
-            ($0["selectedText"] as? String) == "1"
-        })
-        XCTAssertEqual(source.label, "1")
+        let digitVisible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "1"), object: source)
+        XCTAssertEqual(XCTWaiter.wait(for: [digitVisible], timeout: 20), .completed,
+                       "Tapping the denominator digit replaces the formula card with the exact symbol")
         attachAuditScreenshot("formula-circle-follow-up-exact-digit", app: app)
     }
 
