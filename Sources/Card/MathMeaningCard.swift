@@ -71,6 +71,18 @@ struct MathMeaningCard: View {
     @ScaledMetric(relativeTo: .title2) private var formulaFontSize: CGFloat = 24
 
     private var isParsed: Bool { result.status == .parsedText }
+    private var showsSourceTextAfterFormula: Bool {
+        sourceImage != nil && isParsed && !(result.latex ?? "").isEmpty
+    }
+
+    private var sourceText: some View {
+        Text(result.sourceText)
+            .font(.system(.body, design: .rounded).weight(.medium))
+            .foregroundStyle(DS.foreground1)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("math-card-source")
+    }
 
     var body: some View {
         ScrollView {
@@ -116,12 +128,7 @@ struct MathMeaningCard: View {
                             .accessibilityLabel("公式原页裁剪")
                             .accessibilityIdentifier("math-card-original-crop")
                     }
-                    Text(result.sourceText)
-                        .font(.system(.body, design: .rounded).weight(.medium))
-                        .foregroundStyle(DS.foreground1)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("math-card-source")
+                    if !showsSourceTextAfterFormula { sourceText }
                 }
 
                 if let latex = result.latex, !latex.isEmpty, isParsed || result.status == .parsedOCR {
@@ -170,6 +177,15 @@ struct MathMeaningCard: View {
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("math-card-latex")
+                    }
+                }
+
+                if showsSourceTextAfterFormula {
+                    VStack(alignment: .leading, spacing: DS.Space.xs) {
+                        Text("提取的文字")
+                            .font(DS.Fonts.caption)
+                            .foregroundStyle(DS.foreground2)
+                        sourceText
                     }
                 }
 

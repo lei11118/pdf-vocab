@@ -482,6 +482,10 @@ extension ReaderRouteUITests {
         XCTAssertTrue(app.images["math-card-original-crop"].firstMatch.exists)
         XCTAssertTrue(latex.label.contains(#"\begin{cases}3x+1 & x\geq"#) || latex.label.contains(#"\begin{cases}3x+1 & x\ge"#))
         XCTAssertTrue(latex.label.contains(#"x^{2} & x<2\end{cases}"#))
+        let copy = app.buttons["math-card-copy-latex"].firstMatch
+        XCTAssertTrue(copy.isHittable, "Copy LaTeX is immediately reachable beside the visual comparison")
+        copy.tap()
+        XCTAssertEqual(copy.label, "已复制")
         let fullLatex = latex.label
         attachAuditScreenshot("piecewise-original-and-rendered", app: app)
 
