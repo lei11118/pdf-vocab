@@ -151,7 +151,7 @@ final class MathCircleTests: XCTestCase {
     }
 
     @MainActor
-    func testOpenStaxPrintedFractionRetainsItsValuesWhenRasterized() throws {
+    func testOpenStaxPrintedFractionRetainsItsValuesWhenRasterized() async throws {
         guard let url = Bundle(for: Self.self).url(forResource: "OpenStax-CalculusVolume1-OP", withExtension: "pdf") else {
             throw XCTSkip("The reader-tools workflow fetches the original PDF.")
         }
@@ -173,8 +173,47 @@ final class MathCircleTests: XCTestCase {
         add(attachment)
         let source = try XCTUnwrap(image.cgImage)
         XCTAssertNotNil(ScannedFormulaReading.stackedFractionRows(in: source))
-        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: source))
-        XCTAssertEqual(ScannedFormulaReading.readingResult(for: candidate).latex, #"\frac{2}{3}"#)
+
+        let size = CGSize(width: 300, height: 300)
+        let raster = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { context in
+            context.beginPage()
+            image.draw(in: CGRect(x: 145, y: 137, width: crop.width, height: crop.height))
+        }
+        let rasterDocument = try XCTUnwrap(PDFDocument(data: raster))
+        let rasterPage = try XCTUnwrap(rasterDocument.page(at: 0))
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 600, height: 650))
+        view.displayMode = .singlePage
+        view.document = rasterDocument
+        view.maxScaleFactor = 4
+        view.scaleFactor = 3
+        view.layoutDocumentView()
+        view.go(to: rasterPage)
+
+        let bounds = CGRect(x: 144.5, y: size.height - 137 - crop.height - 0.5,
+                            width: crop.width + 1, height: crop.height + 1)
+        let contour = [CGPoint(x: 0.1, y: 0), CGPoint(x: 0.5, y: 0), CGPoint(x: 0.9, y: 0),
+                       CGPoint(x: 1, y: 0.5), CGPoint(x: 0.9, y: 1), CGPoint(x: 0.5, y: 1),
+                       CGPoint(x: 0.1, y: 1), CGPoint(x: 0, y: 0.5), CGPoint(x: 0.1, y: 0)]
+        let points = contour.map {
+            view.convert(CGPoint(x: bounds.minX + $0.x * bounds.width, y: bounds.minY + $0.y * bounds.height),
+                         from: rasterPage)
+        }
+        var info: SelectionInfo?
+        let received = expectation(description: "Formula circle returns a scan result")
+        let coordinator = ReaderCoordinator(onPageChanged: { _ in }, onSelectionInfo: { current in
+            guard let current, info == nil else { return }
+            info = current
+            received.fulfill()
+        })
+        coordinator.pdfView = view
+        coordinator.setFormulaCircleActive(true)
+        coordinator.completeFormulaCircle(points)
+        await fulfillment(of: [received], timeout: 10)
+        XCTAssertEqual(info?.mathReadingResult?.status, .parsedOCR)
+        XCTAssertEqual(info?.mathReadingResult?.latex, #"\frac{2}{3}"#)
+        XCTAssertNotNil(info?.mathSourceImage)
+        coordinator.dismissSelection()
+
     }
 
     @MainActor
