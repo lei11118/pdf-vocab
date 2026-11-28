@@ -126,6 +126,7 @@ jobs:
               -only-testing:PdfVocabTests/ContextualTranslationDriverTests
               -only-testing:PdfVocabTests/InteractionPolishTests/testDoubleTapExpandsOnlyDictionaryVerifiedAdjacentPhrase
               -only-testing:PdfVocabTests/InteractionPolishTests/testLinkedTextLongPressSelectsAndSingleTapNavigates
+              -only-testing:PdfVocabTests/InteractionPolishTests/testDoubleTapMovesBetweenRepeatedWordsAfterRotationAndZoom
               -only-testing:PdfVocabTests/InteractionPolishTests/testLinkBlueOutlinesDoNotModifyPDF
               -only-testing:PdfVocabTests/InteractionPolishTests/testSingleTapNeverSelectsWordsButDoubleTapStillSelectsPunctuation
               -only-testing:PdfVocabTests/InteractionPolishTests/testContextModeCoordinatorRoutesWordAndWholeTokenDragToSymbol

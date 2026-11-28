@@ -475,33 +475,33 @@ final class ContextOCRSelectionTests: XCTestCase {
         }
 
         hover(firstPoint, state: .began)
-        let firstAnnotation = try XCTUnwrap(fixture.page.annotations.first)
-        XCTAssertEqual(firstAnnotation.bounds, firstRect)
-        XCTAssertEqual(fixture.page.annotations.count, 1)
+        let firstHighlight = try XCTUnwrap(hoverLayer(in: fixture.view))
+        XCTAssertEqual(firstHighlight.path?.boundingBoxOfPath, fixture.view.convert(firstRect, from: fixture.page))
+        XCTAssertTrue(fixture.page.annotations.isEmpty)
         hover(firstPoint)
-        XCTAssertEqual(fixture.page.annotations.count, 1, "Repeated updates for one page rectangle reuse the transient annotation")
-        XCTAssertTrue(fixture.page.annotations.first === firstAnnotation)
+        XCTAssertTrue(hoverLayer(in: fixture.view) === firstHighlight)
 
         hover(secondPoint)
-        XCTAssertEqual(fixture.page.annotations.count, 1, "Moving over the same lemma replaces its old rectangle")
-        XCTAssertEqual(try XCTUnwrap(fixture.page.annotations.first).bounds, secondRect)
+        XCTAssertEqual(hoverLayer(in: fixture.view)?.path?.boundingBoxOfPath,
+                       fixture.view.convert(secondRect, from: fixture.page))
+        XCTAssertTrue(fixture.page.annotations.isEmpty)
         XCTAssertNotEqual(hoverAnchors.first?.x, hoverAnchors.last?.x,
                           "The definition anchor follows the new occurrence of the same lemma")
 
         hover(fixture.view.convert(CGPoint(x: 330, y: 250), from: fixture.page))
-        XCTAssertTrue(fixture.page.annotations.isEmpty, "Leaving OCR text removes the transient annotation")
+        XCTAssertNil(hoverLayer(in: fixture.view), "Leaving OCR text removes the highlight")
 
         hover(firstPoint, state: .began)
         hover(firstPoint, state: .cancelled)
-        XCTAssertTrue(fixture.page.annotations.isEmpty, "Cancellation removes the transient annotation")
+        XCTAssertNil(hoverLayer(in: fixture.view), "Cancellation removes the highlight")
 
         hover(firstPoint, state: .began)
         coordinator.setMarkMode(true)
-        XCTAssertTrue(fixture.page.annotations.isEmpty, "Switching to writing mode clears hover state")
+        XCTAssertNil(hoverLayer(in: fixture.view), "Switching to writing mode clears hover state")
         coordinator.setMarkMode(false)
         hover(firstPoint, state: .began)
         coordinator.setContextReadingMode(false, generation: 8)
-        XCTAssertTrue(fixture.page.annotations.isEmpty, "Switching OCR reading mode clears hover state")
+        XCTAssertNil(hoverLayer(in: fixture.view), "Switching OCR reading mode clears hover state")
         XCTAssertGreaterThan(hoverEndCount, 0)
 
         let savedData = try XCTUnwrap(fixture.document.dataRepresentation())
@@ -510,7 +510,11 @@ final class ContextOCRSelectionTests: XCTestCase {
                        "Cleared hover annotations are not present in serialized PDF data")
     }
 
-    func testNativeHoverForSameLemmaMovesAnnotationAcrossOccurrences() throws {
+    private func hoverLayer(in view: PDFView) -> CAShapeLayer? {
+        view.layer.sublayers?.first { $0.name == "reader-hover-highlight" } as? CAShapeLayer
+    }
+
+    func testNativeHoverForSameLemmaMovesHighlightAcrossOccurrences() throws {
         let fixture = try makeNativeTextPDFView()
         defer { fixture.close() }
         let coordinator = ReaderCoordinator(onPageChanged: { _ in }, onSelectionInfo: { _ in })
@@ -541,12 +545,11 @@ final class ContextOCRSelectionTests: XCTestCase {
         }
 
         hover(firstPoint)
-        XCTAssertEqual(fixture.page.annotations.count, 1)
-        let firstAnnotationRect = try XCTUnwrap(fixture.page.annotations.first).bounds
+        let firstHighlight = try XCTUnwrap(hoverLayer(in: fixture.view)?.path?.boundingBoxOfPath)
         hover(secondPoint)
-        XCTAssertEqual(fixture.page.annotations.count, 1)
-        let secondAnnotationRect = try XCTUnwrap(fixture.page.annotations.first).bounds
-        XCTAssertNotEqual(firstAnnotationRect, secondAnnotationRect,
+        let secondHighlight = try XCTUnwrap(hoverLayer(in: fixture.view)?.path?.boundingBoxOfPath)
+        XCTAssertTrue(fixture.page.annotations.isEmpty)
+        XCTAssertNotEqual(firstHighlight, secondHighlight,
                           "The same native word at a different position must move its yellow hint")
         XCTAssertNotEqual(anchors.first?.x, anchors.last?.x)
     }

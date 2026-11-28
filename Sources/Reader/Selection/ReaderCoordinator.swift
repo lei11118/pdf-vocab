@@ -111,7 +111,8 @@ final class ReaderCoordinator: NSObject {
     var onHoverUpdate: ((String, String, CGPoint, ContextualSelection?) -> Void)?
     var onHoverEnd: (() -> Void)?
     private var hoverKey = ""
-    private var hoverEntry: (page: PDFPage, rect: CGRect, annotation: PDFAnnotation)?
+    private var hoverEntry: (page: PDFPage, rect: CGRect)?
+    private let hoverHighlight = CAShapeLayer()
     private var readingPhraseCache: (context: SentenceContext, selected: UTF16Span, allowsLineWrap: Bool,
                                      dictionaryRevision: Int, result: ReadingPhraseGroup?)?
 
@@ -277,6 +278,7 @@ final class ReaderCoordinator: NSObject {
 
     deinit {
         selectionHighlight.removeFromSuperlayer()
+        hoverHighlight.removeFromSuperlayer()
         if let nativeInkObserver { NotificationCenter.default.removeObserver(nativeInkObserver) }
         autoscrollLink?.invalidate()
         scrollObservers.forEach { $0.invalidate() }
@@ -1530,7 +1532,7 @@ final class ReaderCoordinator: NSObject {
                               page: PDFPage,
                               rect: CGRect,
                               contextual: ContextualSelection?) {
-        let rectChanged = setHoverAnnotation(page: page, rect: rect)
+        let rectChanged = setHoverHighlight(page: page, rect: rect)
         let occurrenceKey = hoverOccurrenceKey(term: term,
                                                page: page,
                                                rect: rect,
@@ -1745,18 +1747,15 @@ final class ReaderCoordinator: NSObject {
     }
 
     @discardableResult
-    private func setHoverAnnotation(page: PDFPage, rect: CGRect) -> Bool {
+    private func setHoverHighlight(page: PDFPage, rect: CGRect) -> Bool {
         if let entry = hoverEntry,
            entry.page === page,
            Self.hoverRectsMatch(entry.rect, rect) {
             return false
         }
-        removeHoverAnnotation()
         guard SelectionGeometry.isValid(rect) else { return false }
-        let annotation = PDFAnnotation(bounds: rect, forType: .highlight, withProperties: nil)
-        annotation.color = UIColor.systemYellow.withAlphaComponent(0.28)
-        page.addAnnotation(annotation)
-        hoverEntry = (page, rect, annotation)
+        hoverEntry = (page, rect)
+        refreshHoverHighlight()
         return true
     }
 
@@ -1768,18 +1767,25 @@ final class ReaderCoordinator: NSObject {
             && abs(lhs.height - rhs.height) <= tolerance
     }
 
-    private func removeHoverAnnotation() {
-        if let entry = hoverEntry {
-            entry.page.removeAnnotation(entry.annotation)
-            hoverEntry = nil
-        }
+    private func removeHoverHighlight() {
+        hoverEntry = nil
+        hoverHighlight.removeFromSuperlayer()
+        hoverHighlight.path = nil
+    }
+
+    private func refreshHoverHighlight() {
+        guard let pdfView, let hoverEntry else { return }
+        let rect = pdfView.convert(hoverEntry.rect, from: hoverEntry.page)
+        let path = CGPath(rect: rect, transform: nil)
+        drawHighlight(hoverHighlight, in: pdfView, path: path,
+                      color: UIColor.systemYellow.withAlphaComponent(0.28), name: "reader-hover-highlight")
     }
 
     func clearHover() {
         readingPhraseCache = nil
         guard hoverKey != "" || hoverEntry != nil else { return }
         hoverKey = ""
-        removeHoverAnnotation()
+        removeHoverHighlight()
         onHoverEnd?()
     }
 
@@ -2647,17 +2653,23 @@ final class ReaderCoordinator: NSObject {
             let box = pdfView.convert(entry.rect, from: entry.page)
             if box.intersects(pdfView.bounds) { path.addRect(box) }
         }
+        drawHighlight(selectionHighlight, in: pdfView, path: path,
+                      color: UIColor.systemBlue.withAlphaComponent(0.35), name: "reader-selection-highlight")
+    }
+
+    private func drawHighlight(_ layer: CAShapeLayer, in pdfView: PDFView, path: CGPath,
+                               color: UIColor, name: String) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        selectionHighlight.frame = pdfView.bounds
-        selectionHighlight.path = path
-        selectionHighlight.fillColor = UIColor.systemBlue.withAlphaComponent(0.35).cgColor
-        if selectionHighlight.superlayer !== pdfView.layer {
-            selectionHighlight.name = "reader-selection-highlight"
+        layer.frame = pdfView.bounds
+        layer.path = path
+        layer.fillColor = color.cgColor
+        if layer.superlayer !== pdfView.layer {
+            layer.name = name
             if let handleLayer = startHandle?.layer, handleLayer.superlayer === pdfView.layer {
-                pdfView.layer.insertSublayer(selectionHighlight, below: handleLayer)
+                pdfView.layer.insertSublayer(layer, below: handleLayer)
             } else {
-                pdfView.layer.addSublayer(selectionHighlight)
+                pdfView.layer.addSublayer(layer)
             }
         }
         CATransaction.commit()
@@ -3411,6 +3423,7 @@ final class ReaderCoordinator: NSObject {
 
     private func refreshHandles() {
         refreshSelectionHighlight()
+        refreshHoverHighlight()
         (pdfView as? VocabPDFView)?.refreshLinkOutlines()
         guard let pdfView, let (page, lineRects) = orderedSelectionRects(),
               let firstLine = lineRects.first, let lastLine = lineRects.last else {
