@@ -176,7 +176,8 @@ enum ScannedFormulaReading {
                     let box = ink[index]
                     guard baseline.acceptsBase(glyphs[index - 1]), baseline.raised(box, after: ink[index - 1]),
                           box.height >= baseline.height * 0.37 else { continue }
-                    guard !Task.isCancelled, let digit = readIsolatedDigit(in: image, bounds: box) else { return .uncertain }
+                    guard !Task.isCancelled,
+                          let digit = readIsolatedDigit(in: image, bounds: box, nearby: glyphs) else { return .uncertain }
                     characters[offsets[index]] = digit
                     glyphs[index] = .init(text: String(digit), bounds: box)
                 }
@@ -184,7 +185,10 @@ enum ScannedFormulaReading {
             }
         } else if ink.count == visible.count + 1,
                   let position = omittedScriptPosition(text: visible, ink: ink) {
-            guard !Task.isCancelled, let symbol = readIsolatedDigit(in: image, bounds: ink[position]) else { return .uncertain }
+            let knownBounds = ink.indices.filter { $0 != position }.map { ink[$0] }
+            let known = zip(visible, knownBounds).map { RecognizedRow.Glyph(text: String($0.0), bounds: $0.1) }
+            guard !Task.isCancelled,
+                  let symbol = readIsolatedDigit(in: image, bounds: ink[position], nearby: known) else { return .uncertain }
             var characters = Array(text)
             let offsets = characters.indices.filter { !characters[$0].isWhitespace }
             characters.insert(symbol, at: position < offsets.count ? offsets[position] : characters.count)
@@ -244,14 +248,51 @@ enum ScannedFormulaReading {
         return options.count == 1 ? options.first : nil
     }
 
-    private static func readIsolatedDigit(in image: CGImage, bounds: CGRect) -> Character? {
+    private static func readIsolatedDigit(in image: CGImage, bounds: CGRect,
+                                          nearby: [RecognizedRow.Glyph]) -> Character? {
         guard let crop = bitmapCrop(image, bounds: bounds) else { return nil }
         let scale = min(4, max(1, 44 / CGFloat(crop.height)))
         let sample = grayscaleContext(for: crop, width: Int(CGFloat(crop.width) * scale),
                                       height: Int(CGFloat(crop.height) * scale))?.makeImage() ?? crop
-        guard let digit = recognizeFractionRow(.init(image: sample, bounds: bounds)),
-              digit.text.count == 1, let character = digit.text.first, "0123456789".contains(character) else { return nil }
-        return character
+        if let digit = recognizeFractionRow(.init(image: sample, bounds: bounds)),
+           digit.text.count == 1, let character = digit.text.first, "0123456789".contains(character) {
+            return character
+        }
+        guard !Task.isCancelled, let baseline = ScanBaseline(glyphs: nearby),
+              let reference = nearby.first(where: { "0123456789".contains($0.text) && baseline.acceptsBase($0) }),
+              let anchor = bitmapCrop(image, bounds: reference.bounds) else { return nil }
+        // A short numeric row is more reliable than a glyph in isolation.
+        // Recognize it in both orders and verify the known digit each time.
+        guard let leading = readDigitPair(crop, anchor: anchor, known: reference.text, unknownFirst: true),
+              !Task.isCancelled,
+              let trailing = readDigitPair(crop, anchor: anchor, known: reference.text, unknownFirst: false),
+              leading == trailing else { return nil }
+        return leading
+    }
+
+    private static func readDigitPair(_ unknown: CGImage, anchor: CGImage, known: String,
+                                      unknownFirst: Bool) -> Character? {
+        let height = 56
+        let first = unknownFirst ? unknown : anchor
+        let second = unknownFirst ? anchor : unknown
+        let left = max(1, first.width * height / first.height)
+        let right = max(1, second.width * height / second.height)
+        let gap = 6
+        let width = left + gap + right
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.draw(first, in: CGRect(x: 0, y: 0, width: left, height: height))
+        context.draw(second, in: CGRect(x: left + gap, y: 0, width: right, height: height))
+        guard let pair = context.makeImage(),
+              let reading = recognizeFractionRow(.init(image: pair, bounds: CGRect(x: 0, y: 0, width: 1, height: 1))),
+              reading.text.count == 2 else { return nil }
+        let characters = Array(reading.text)
+        guard String(characters[unknownFirst ? 1 : 0]) == known else { return nil }
+        let digit = characters[unknownFirst ? 0 : 1]
+        return "0123456789".contains(digit) ? digit : nil
     }
 
     static func restoreRaisedNumbers(in text: String, glyphs: [RecognizedRow.Glyph]) -> String {
