@@ -182,6 +182,13 @@ jobs:
               print("Selected simulator UUID unavailable; no app diagnostics collected.")
               sys.exit(0)
 
+          output_dir = Path("build/SimulatorDiagnostics")
+          reports = Path.home() / "Library" / "Logs" / "DiagnosticReports"
+          if reports.is_dir():
+              for report in reports.glob("PdfVocab*.ips"):
+                  if report.is_file():
+                      shutil.copy2(report, output_dir / report.name)
+
           container = subprocess.run(
               ["xcrun", "simctl", "get_app_container", udid, "com.lei11118.pdfvocab", "data"],
               capture_output=True,
@@ -196,7 +203,6 @@ jobs:
               print("Selected simulator has no Documents/diagnostics.log; no app diagnostics collected.")
               sys.exit(0)
 
-          output_dir = Path("build/SimulatorDiagnostics")
           shutil.copy2(log_path, output_dir / f"{safe_udid}.log")
           print("Collected diagnostics.log from the selected base simulator.")
           PY

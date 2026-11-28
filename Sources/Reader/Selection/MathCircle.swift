@@ -222,8 +222,61 @@ enum ScannedFormulaReading {
         let horizontalPadding = CGFloat(margin) / CGFloat(width) * row.bounds.width
         let verticalPadding = CGFloat(margin) / CGFloat(height) * row.bounds.height
         let paddedBounds = row.bounds.insetBy(dx: -horizontalPadding, dy: -verticalPadding)
-        let glyphs = fractionGlyphs(in: padded, paddedBounds: paddedBounds, rowBounds: row.bounds, text: surface)
+        let glyphs = separatedGlyphs(in: row, text: surface)
+            ?? fractionGlyphs(in: padded, paddedBounds: paddedBounds, rowBounds: row.bounds, text: surface)
         return RecognizedRow(text: surface.replacingOccurrences(of: "−", with: "-"), bounds: row.bounds, glyphs: glyphs)
+    }
+
+    private static func grayscaleContext(for image: CGImage, width: Int, height: Int) -> CGContext? {
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(rect)
+        context.draw(image, in: rect)
+        return context
+    }
+
+    private static func separatedGlyphs(in row: FractionRowImage, text: String) -> [RecognizedRow.Glyph]? {
+        let width = row.image.width
+        let height = row.image.height
+        guard let context = grayscaleContext(for: row.image, width: width, height: height),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        return withExtendedLifetime(context) {
+            let stride = context.bytesPerRow
+            var spans: [Range<Int>] = []
+            var start: Int?
+            for x in 0...width {
+                let containsInk = x < width && (0..<height).contains { y in bytes[y * stride + x] < 150 }
+                if containsInk {
+                    start = start ?? x
+                } else if let first = start {
+                    spans.append(first..<x)
+                    start = nil
+                }
+            }
+            guard spans.count == text.count,
+                  spans.allSatisfy({ $0.count >= 2 }),
+                  zip(spans, spans.dropFirst()).allSatisfy({ previous, next in
+                      next.lowerBound - previous.upperBound >= 2
+                  }) else { return nil }
+            let glyphs = zip(text, spans).compactMap { character, span -> RecognizedRow.Glyph? in
+                var top = height
+                var bottom = 0
+                for y in 0..<height where span.contains(where: { bytes[y * stride + $0] < 150 }) {
+                    top = min(top, y)
+                    bottom = y + 1
+                }
+                if character.isNumber, bottom - top < max(5, Int(Double(height) * 0.44)) { return nil }
+                let box = CGRect(x: row.bounds.minX + CGFloat(span.lowerBound) / CGFloat(width) * row.bounds.width,
+                                 y: row.bounds.minY + (1 - CGFloat(bottom) / CGFloat(height)) * row.bounds.height,
+                                 width: CGFloat(span.count) / CGFloat(width) * row.bounds.width,
+                                 height: CGFloat(bottom - top) / CGFloat(height) * row.bounds.height)
+                return .init(text: String(character), bounds: box)
+            }
+            return glyphs.count == text.count ? glyphs : nil
+        }
     }
 
     private static func fractionGlyphs(in padded: CGImage, paddedBounds: CGRect,
@@ -255,16 +308,14 @@ enum ScannedFormulaReading {
         let width = Int(CGFloat(image.width) * scale)
         let height = Int(CGFloat(image.height) * scale)
         guard min(width, height) >= 24 else { return nil }
-        var gray = [UInt8](repeating: 255, count: width * height)
-        return gray.withUnsafeMutableBytes { bytes in
-            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height,
-                bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let context = grayscaleContext(for: image, width: width, height: height),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        return withExtendedLifetime(context) {
+            let stride = context.bytesPerRow
             func ink(in rows: Range<Int>) -> CGRect {
                 var minX = width, minY = height, maxX = -1, maxY = -1
                 for y in rows {
-                    for x in 0..<width where bytes[y * width + x] < 150 {
+                    for x in 0..<width where bytes[y * stride + x] < 150 {
                         minX = min(minX, x)
                         maxX = max(maxX, x)
                         minY = min(minY, y)
@@ -275,7 +326,7 @@ enum ScannedFormulaReading {
                 return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
             }
             let content = ink(in: 0..<height)
-            guard content.width >= 18, content.height >= 24, content.width <= content.height * 2.8 else { return nil }
+            guard !content.isNull, content.width >= 18, content.height >= 24, content.width <= content.height * 2.8 else { return nil }
             let firstY = Int(content.minY)
             let lastY = Int(content.maxY)
             var barRows: [Int] = []
@@ -283,7 +334,7 @@ enum ScannedFormulaReading {
             for y in firstY..<lastY {
                 var run = 0
                 for x in 0..<width {
-                    run = bytes[y * width + x] < 150 ? run + 1 : 0
+                    run = bytes[y * stride + x] < 150 ? run + 1 : 0
                     if run >= minimumRun {
                         barRows.append(y)
                         break
@@ -291,6 +342,7 @@ enum ScannedFormulaReading {
                 }
             }
             guard let barTop = barRows.first, let barBottom = barRows.last,
+                  barTop > firstY, barBottom + 1 < lastY,
                   barBottom - barTop + 1 == barRows.count,
                   barRows.count <= max(4, Int(content.height * 0.12)),
                   (content.height * 0.25...content.height * 0.75).contains(CGFloat(barTop - firstY))
