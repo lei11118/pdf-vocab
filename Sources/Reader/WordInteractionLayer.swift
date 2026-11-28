@@ -8,7 +8,6 @@ struct WordPreview {
     var term: String
     var detail: String
     var point: CGPoint
-    var translated: Bool
     var contextualSelection: ContextualSelection?
 }
 
@@ -72,13 +71,13 @@ struct WordPreview {
             self.preview = WordPreview(term:term,
                                        detail:detail ?? "词库未收录",
                                        point:self.latestPoint,
-                                       translated:detail != nil,
                                        contextualSelection:contextualSelection)
         }
     }
-    @discardableResult func squeeze() -> Bool {
-        guard isHovering,let preview,preview.translated else { return false }
-        WordInteraction.speak(preview.term); return true
+    @discardableResult func squeeze(speak: @MainActor (String) -> Void = WordInteraction.speak) -> Bool {
+        guard isHovering, !activeTerm.isEmpty else { return false }
+        speak(activeTerm)
+        return true
     }
 }
 

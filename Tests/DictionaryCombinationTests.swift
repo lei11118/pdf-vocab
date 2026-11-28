@@ -59,4 +59,17 @@ import XCTest
         XCTAssertNil(session.preview)
         XCTAssertFalse(session.squeeze())
     }
+
+    func testSqueezeReadsTheCurrentHoverBeforeTheDictionaryReturns() {
+        let session = WordInteractionSession()
+        var spoken: [String] = []
+        session.hover("energy conservation", at: .zero)
+        XCTAssertNil(session.preview)
+        XCTAssertTrue(session.squeeze { spoken.append($0) })
+        session.hover("codexunlistedword", at: .zero)
+        XCTAssertTrue(session.squeeze { spoken.append($0) })
+        session.clear()
+        XCTAssertFalse(session.squeeze { spoken.append($0) })
+        XCTAssertEqual(spoken, ["energy conservation", "codexunlistedword"])
+    }
 }
