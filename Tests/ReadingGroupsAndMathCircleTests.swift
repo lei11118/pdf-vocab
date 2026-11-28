@@ -201,10 +201,10 @@ final class MathCircleTests: XCTestCase {
         var info: SelectionInfo?
         let received = expectation(description: "Formula circle returns a scan result")
         let coordinator = ReaderCoordinator(onPageChanged: { _ in }, onSelectionInfo: { current in
-            guard let current, info == nil else { return }
+            guard let current else { return }
             XCTAssertTrue(Thread.isMainThread, "OCR updates the reader and its selection on the main thread")
+            if info == nil { received.fulfill() }
             info = current
-            received.fulfill()
         })
         coordinator.pdfView = view
         coordinator.setFormulaCircleActive(true)
@@ -213,6 +213,14 @@ final class MathCircleTests: XCTestCase {
         XCTAssertEqual(info?.mathReadingResult?.status, .parsedOCR)
         XCTAssertEqual(info?.mathReadingResult?.latex, #"\frac{2}{3}"#)
         XCTAssertNotNil(info?.mathSourceImage)
+        let denominator = CGPoint(x: 148.05, y: size.height - 137 - crop.height + 7.6)
+        let tap = FormulaDetailTap(point: view.convert(denominator, from: rasterPage))
+        coordinator.perform(NSSelectorFromString("handleTap:"), with: tap)
+        XCTAssertEqual(info?.mathReadingResult?.sourceText, "3")
+        XCTAssertEqual(info?.mathReadingResult?.status, .parsedOCR)
+        XCTAssertTrue(coordinator.canSelectWholeFormula)
+        coordinator.selectWholeFormula()
+        XCTAssertEqual(info?.mathReadingResult?.latex, #"\frac{2}{3}"#)
         coordinator.dismissSelection()
 
     }
@@ -530,3 +538,14 @@ final class MathCircleTests: XCTestCase {
     }
 }
 
+
+private final class FormulaDetailTap: UITapGestureRecognizer {
+    private let point: CGPoint
+
+    init(point: CGPoint) {
+        self.point = point
+        super.init(target: nil, action: nil)
+    }
+
+    override func location(in view: UIView?) -> CGPoint { point }
+}
