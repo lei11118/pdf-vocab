@@ -206,12 +206,12 @@ final class MathCircleTests: XCTestCase {
             glyph("−", 45, 28, 12), glyph("9", 50, 28, 12),
         ]
         XCTAssertTrue(NativeEquationCircleSelection.hasPositionedScripts(glyphs))
-        let formula = try XCTUnwrap(NativeEquationCircleSelection.buildPositionedScripts(glyphs))
+        let formula = try XCTUnwrap(NativeEquationCircleSelection.buildInlineEquation(glyphs))
         let expected = try XCTUnwrap(MathReadingService.resolve(#"x_{1}=10^{-9}"#))
         XCTAssertEqual(formula.whole.readingResult?.latex, expected.latex)
         XCTAssertEqual(formula.whole.readingResult?.sourceText, "x₁=10⁻⁹")
         XCTAssertEqual(formula.detail(at: CGPoint(x: 52, y: 32))?.readingResult?.sourceText, "9")
-        XCTAssertNil(NativeEquationCircleSelection.buildPositionedScripts(Array(glyphs.dropLast())),
+        XCTAssertNil(NativeEquationCircleSelection.buildInlineEquation(Array(glyphs.dropLast())),
                      "A clipped exponent must not produce syntactically plausible LaTeX")
     }
 
@@ -228,6 +228,44 @@ final class MathCircleTests: XCTestCase {
         XCTAssertTrue(latex.contains(#"x^{2} & x<2\end{cases}"#))
         let last = try XCTUnwrap(glyphs.indices.last(where: { glyphs[$0].text == "2" && glyphs[$0].rect.midX > 300 }))
         XCTAssertNil(NativePiecewiseSelection.build(on: glyphs, enclosed: indices.subtracting([last])))
+    }
+
+    @MainActor
+    func testVisibleVectorEquationOnImageBackedPageUsesNativeGlyphs() throws {
+        let size = CGSize(width: 400, height: 500)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let reader = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size))
+        let bytes = reader.pdfData { context in
+            context.beginPage()
+            image.draw(in: CGRect(origin: .zero, size: size))
+            ("E=mc²" as NSString).draw(at: CGPoint(x: 130, y: 220), withAttributes: [
+                .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .regular)
+            ])
+        }
+        let pdf = try XCTUnwrap(PDFDocument(data: bytes))
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        let scan = PDFTextLayout.scan(on: page)
+        let glyphBounds = scan.glyphs.reduce(CGRect.null) { $0.union($1.rect) }
+        XCTAssertTrue(scan.imageBounds.contains { $0.contains(glyphBounds) })
+        XCTAssertEqual(scan.glyphs.map(\.text).joined(), "E=mc²")
+        let bounds = glyphBounds.insetBy(dx: -12, dy: -10)
+        let view = PDFView(frame: CGRect(origin: .zero, size: size))
+        view.displayMode = .singlePage
+        view.document = pdf
+        view.layoutDocumentView()
+        var info: SelectionInfo?
+        let coordinator = ReaderCoordinator(onPageChanged: { _ in }, onSelectionInfo: { info = $0 })
+        coordinator.pdfView = view
+        coordinator.setFormulaCircleActive(true)
+        coordinator.completeFormulaCircle(Self.ellipse(in: bounds).map { view.convert($0, from: page) })
+
+        XCTAssertEqual(info?.mathReadingResult?.status, .parsedText)
+        XCTAssertEqual(info?.mathReadingResult?.latex, "E=mc^{2}")
+        XCTAssertNotNil(info?.mathSourceImage)
+        coordinator.dismissSelection()
     }
 
     @MainActor

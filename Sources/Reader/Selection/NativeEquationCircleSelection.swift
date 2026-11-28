@@ -174,7 +174,7 @@ struct NativeEquationCircleSelection {
         }
     }
 
-    static func buildPositionedScripts(_ glyphs: [PDFTextLayout.Glyph]) -> Self? {
+    static func buildInlineEquation(_ glyphs: [PDFTextLayout.Glyph]) -> Self? {
         guard glyphs.count <= 64, let equal = glyphs.first(where: { $0.text == "=" }) else { return nil }
         var input = glyphs.sorted { $0.rect.midX < $1.rect.midX }
         if input.last?.text == "." { input.removeLast() }

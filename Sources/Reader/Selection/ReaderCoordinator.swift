@@ -966,10 +966,6 @@ final class ReaderCoordinator: NSObject {
         let hasRasterInCircle = scan.imageBounds.contains { image in
             image.contains(circle.bounds) || circle.enclosesCenter(of: image)
         }
-        if fractions.isEmpty && (hasRasterInCircle || docScanned) {
-            recognizeScannedFormula(on: page, circle: circle, displayBox: pdfView.displayBox)
-            return
-        }
         let radicals = scan.radicalMarks.filter { mark in
             circle.contains(mark.overbar.start) || circle.contains(mark.overbar.end)
                 || circle.enclosesCenter(of: mark.region)
@@ -1033,10 +1029,15 @@ final class ReaderCoordinator: NSObject {
         }
 
         let glyphs = enclosedGlyphs.map(\.element)
-        if NativeEquationCircleSelection.hasPositionedScripts(glyphs) {
-            if let equation = NativeEquationCircleSelection.buildPositionedScripts(glyphs) {
+        let hasScannedContent = hasRasterInCircle || docScanned
+        if hasScannedContent || NativeEquationCircleSelection.hasPositionedScripts(glyphs) {
+            // The geometry scan excludes invisible OCR text. Keep vector
+            // equations on image-backed pages on the native selection path.
+            if let equation = NativeEquationCircleSelection.buildInlineEquation(glyphs) {
                 beginFormulaSelection(equation.whole, on: page, detailAt: equation.detail(at:))
                 finishFormulaCircle()
+            } else if hasScannedContent {
+                recognizeScannedFormula(on: page, circle: circle, displayBox: pdfView.displayBox)
             } else if !presentUnverifiedFormula(on: page, circle: circle, displayBox: pdfView.displayBox) {
                 onFormulaCircleOutcome?("请圈住公式及全部上下标。")
             }
