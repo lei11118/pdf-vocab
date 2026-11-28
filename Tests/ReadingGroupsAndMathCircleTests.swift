@@ -232,12 +232,32 @@ final class MathCircleTests: XCTestCase {
 
     @MainActor
     func testOriginalOpenStaxCasesSurviveTheReaderCirclePath() throws {
+        try verifyOpenStaxCircle(
+            pageIndex: 18,
+            bounds: CGRect(x: 252, y: 585, width: 109, height: 36),
+            expected: #"f(x)=\begin{cases}3x+1&x\geq2\\x^{2}&x<2\end{cases}"#,
+            attachmentName: "OpenStax-original-piecewise-crop"
+        )
+    }
+
+    @MainActor
+    func testOriginalOpenStaxFifthPowerDoesNotFlattenToAnOrdinaryDigit() throws {
+        let expected = try XCTUnwrap(MathReadingService.resolve(#"f(x)=2x^{5}-4x+5"#)?.latex)
+        try verifyOpenStaxCircle(pageIndex: 34,
+                                 bounds: CGRect(x: 122, y: 704, width: 87, height: 22),
+                                 expected: expected,
+                                 attachmentName: "OpenStax-original-fifth-power-crop")
+    }
+
+    @MainActor
+    private func verifyOpenStaxCircle(pageIndex: Int, bounds: CGRect, expected: String,
+                                     attachmentName: String) throws {
         guard let url = Bundle(for: Self.self).url(forResource: "OpenStax-CalculusVolume1-OP", withExtension: "pdf") else {
             throw XCTSkip("The reader-tools workflow fetches the original textbook from the publisher.")
         }
         let pdf = try XCTUnwrap(PDFDocument(url: url))
         XCTAssertEqual(pdf.pageCount, 873)
-        let page = try XCTUnwrap(pdf.page(at: 18))
+        let page = try XCTUnwrap(pdf.page(at: pageIndex))
         let view = PDFView(frame: CGRect(x: 0, y: 0, width: 645, height: 830))
         view.displayMode = .singlePage
         view.document = pdf
@@ -245,7 +265,6 @@ final class MathCircleTests: XCTestCase {
         view.layoutDocumentView()
         view.go(to: page)
 
-        let bounds = CGRect(x: 252, y: 585, width: 109, height: 36)
         let selected = [
             CGPoint(x: bounds.minX + 3, y: bounds.minY), CGPoint(x: bounds.midX, y: bounds.minY),
             CGPoint(x: bounds.maxX - 3, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.midY),
@@ -266,11 +285,10 @@ final class MathCircleTests: XCTestCase {
             .map { "\($0.text) baseline=\($0.baseline) box=\($0.rect)" }.joined(separator: "\n")
         let latex = try XCTUnwrap(info?.mathReadingResult?.latex, "\(message ?? "")\n\(geometry)")
         XCTAssertEqual(info?.mathReadingResult?.status, .parsedText)
-        XCTAssertEqual(latex.replacingOccurrences(of: " ", with: ""),
-                       #"f(x)=\begin{cases}3x+1&x\geq2\\x^{2}&x<2\end{cases}"#)
+        XCTAssertEqual(latex.filter { !$0.isWhitespace }, expected.filter { !$0.isWhitespace })
         let image = try XCTUnwrap(info?.mathSourceImage)
         let attachment = XCTAttachment(image: image)
-        attachment.name = "OpenStax-original-piecewise-crop"
+        attachment.name = attachmentName
         attachment.lifetime = .keepAlways
         add(attachment)
         coordinator.dismissSelection()
