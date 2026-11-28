@@ -196,18 +196,20 @@ final class ReaderCoordinator: NSObject {
         var selectedRegion: CGRect
     }
     private var activeNativeMathParent: ActiveNativeMathParent?
-    private final class NativeFractionPageCache {
+    private final class NativeFormulaPageCache {
         weak var page: PDFPage?
         let geometryRevision: String
+        let scan: PDFTextLayout.PageScan
         let fractions: [NativeFractionLayout.Fraction]
 
-        init(page: PDFPage, geometryRevision: String, fractions: [NativeFractionLayout.Fraction]) {
+        init(page: PDFPage, geometryRevision: String, scan: PDFTextLayout.PageScan) {
             self.page = page
             self.geometryRevision = geometryRevision
-            self.fractions = fractions
+            self.scan = scan
+            self.fractions = NativeFractionLayout.detect(in: scan)
         }
     }
-    private var nativeFractionPageCache: NativeFractionPageCache?
+    private var nativeFormulaPageCache: NativeFormulaPageCache?
 
     private struct PendingContextFingerAnchor {
         let viewPoint: CGPoint
@@ -311,7 +313,7 @@ final class ReaderCoordinator: NSObject {
     /// 文档加载完成后调用(压制内置手势 + 挂滚动观察 + 恢复阅读位置)
     func documentDidLoad(_ document: PDFDocument) {
         activeNativeMathParent = nil
-        releaseNativeFractionPageCache()
+        releaseNativeFormulaPageCache()
         clearHover()
         // v0.40.2:文档装载后 documentView 才存在 —— 单画布在这里补挂,并补做旧墨迹迁移
         inkSurface?.ensureAttached()
@@ -362,7 +364,7 @@ final class ReaderCoordinator: NSObject {
         cancelFormulaCircle()
         formulaCircleTrace.removeFromSuperlayer()
         activeNativeMathParent = nil
-        releaseNativeFractionPageCache()
+        releaseNativeFormulaPageCache()
         metalHost?.detach()
         onTeardown?()
         overlayProvider?.flushAll()   // v0.9.0:收尾把未落盘的手写存库
@@ -390,7 +392,7 @@ final class ReaderCoordinator: NSObject {
         guard let pdfView else { return }
         cancelFormulaCircle()
         activeNativeMathParent = nil
-        releaseNativeFractionPageCache()
+        releaseNativeFormulaPageCache()
         clearHover()
         if let doc = pdfView.document {
             DiagLog.log("docChanged: \(doc.pageCount) pages")
@@ -884,19 +886,18 @@ final class ReaderCoordinator: NSObject {
         freezeScrolling(true)
     }
 
-    private func cachedNativeFractions(on page: PDFPage,
-                                       scan: PDFTextLayout.PageScan? = nil) -> [NativeFractionLayout.Fraction] {
+    private func cachedNativeFormulaLayout(on page: PDFPage) -> NativeFormulaPageCache {
         let revision = SelectionGeometry.contextGeometryRevision(for: page)
-        if let cache = nativeFractionPageCache,
-           cache.page === page,
-           cache.geometryRevision == revision {
-            return cache.fractions
+        if let cache = nativeFormulaPageCache, cache.page === page, cache.geometryRevision == revision {
+            return cache
         }
-        let fractions = NativeFractionLayout.detect(in: scan ?? PDFTextLayout.scan(on: page))
-        nativeFractionPageCache = NativeFractionPageCache(page: page,
-                                                          geometryRevision: revision,
-                                                          fractions: fractions)
-        return fractions
+        let started = CFAbsoluteTimeGetCurrent()
+        let cache = NativeFormulaPageCache(page: page, geometryRevision: revision, scan: PDFTextLayout.scan(on: page))
+        nativeFormulaPageCache = cache
+        let elapsed = (CFAbsoluteTimeGetCurrent() - started) * 1_000
+        DiagLog.log(String(format: "formula.layout: glyphs=%d fractions=%d ms=%.1f",
+                           cache.scan.glyphs.count, cache.fractions.count, elapsed))
+        return cache
     }
 
     func setFormulaCircleActive(_ active: Bool) {
@@ -955,12 +956,13 @@ final class ReaderCoordinator: NSObject {
             return
         }
         let circle = MathCircle(points.map(\.point))
-        let scan = PDFTextLayout.scan(on: page)
+        let layout = cachedNativeFormulaLayout(on: page)
+        let scan = layout.scan
         let enclosedGlyphs = scan.glyphs.enumerated().filter {
             !$0.element.text.allSatisfy(\.isWhitespace) && circle.enclosesCenter(of: $0.element.rect)
         }
         let indices = Set(enclosedGlyphs.map(\.offset))
-        let fractions = cachedNativeFractions(on: page, scan: scan).filter { fraction in
+        let fractions = layout.fractions.filter { fraction in
             fraction.orderedGlyphs.contains { indices.contains($0.sourceIndex) }
         }
         let hasRasterInCircle = scan.imageBounds.contains { image in
@@ -1194,8 +1196,8 @@ final class ReaderCoordinator: NSObject {
         }
     }
 
-    private func releaseNativeFractionPageCache() {
-        nativeFractionPageCache = nil
+    private func releaseNativeFormulaPageCache() {
+        nativeFormulaPageCache = nil
     }
 
     @objc private func handlePress(_ gesture: UILongPressGestureRecognizer) {
@@ -2712,7 +2714,7 @@ final class ReaderCoordinator: NSObject {
         guard generation > contextReadingGeneration else { return }
         contextReadingEnabled = enabled
         contextReadingGeneration = generation
-        if !enabled { releaseNativeFractionPageCache() }
+        if !enabled { releaseNativeFormulaPageCache() }
         drag = nil
         clearContextOCRSourceCache()
         clearSelection(notifySelection: false)
