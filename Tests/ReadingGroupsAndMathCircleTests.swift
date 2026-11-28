@@ -218,6 +218,27 @@ final class MathCircleTests: XCTestCase {
     }
 
     @MainActor
+    func testPrintedExponentFallbackSeparatesFourFromAnActualAsterisk() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let glyphs: [(text: String, expected: Character?)] = [("4", "4"), ("*", nil)]
+        let font = try XCTUnwrap(UIFont(name: "TimesNewRomanPSMT", size: 48))
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.black]
+        for (text, expected) in glyphs {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 65), format: format).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 60, height: 65))
+                (text as NSString).draw(at: CGPoint(x: 8, y: 4), withAttributes: attributes)
+            }
+            let unit = try XCTUnwrap(image.cgImage)
+            let pixels = try XCTUnwrap(unit.cropping(to: text == "4"
+                ? CGRect(x: 8, y: 14, width: 24, height: 34)
+                : CGRect(x: 8, y: 14, width: 24, height: 25)))
+            XCTAssertEqual(PrintedMathDigit.recognize(pixels), expected)
+        }
+    }
+
+    @MainActor
     func testScannedEquationPreservesNonBaselineDigitAndItsHitTarget() throws {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
