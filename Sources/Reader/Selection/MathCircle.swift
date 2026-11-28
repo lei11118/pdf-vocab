@@ -195,7 +195,7 @@ enum ScannedFormulaReading {
         guard text.count <= 48 else { return nil }
         let normalized = text.replacingOccurrences(of: "−", with: "-")
         let decimal = #"[0-9]{1,12}(?:\.[0-9]{1,8})?"#
-        let quantity = "^([+-]?\(decimal))\\s+(h|min|s|ms|m|km|cm|mm|kg|g)$"
+        let quantity = "^([+-]?\(decimal))\\s+(h|min|s|S|ms|m|km|cm|mm|kg|g)$"
         if let expression = try? NSRegularExpression(pattern: quantity),
            let match = expression.firstMatch(in: normalized, range: NSRange(location: 0, length: normalized.utf16.count)),
            let value = Range(match.range(at: 1), in: normalized),
@@ -237,7 +237,7 @@ enum ScannedFormulaReading {
               let lines = request.results, lines.count == 1, let line = lines.first,
               let first = line.topCandidates(1).first, first.confidence >= 0.75 else { return nil }
         let raw = first.string
-        let surface = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var surface = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // Require the observation to cover the crop, including a possible leading sign.
         guard line.boundingBox.width * CGFloat(context.width) >= CGFloat(width) * 0.78,
               fractionRowLatex(surface) != nil else { return nil }
@@ -247,8 +247,27 @@ enum ScannedFormulaReading {
         let verticalPadding = CGFloat(margin) / CGFloat(height) * row.bounds.height
         let paddedBounds = row.bounds.insetBy(dx: -horizontalPadding, dy: -verticalPadding)
         let visibleCharacters = surface.filter { !$0.isWhitespace }
-        let glyphs = separatedGlyphs(in: row, text: visibleCharacters)
+        let separated = separatedGlyphs(in: row, text: visibleCharacters)
+        var glyphs = separated
             ?? fractionGlyphs(in: padded, paddedBounds: paddedBounds, rowBounds: row.bounds, text: surface)
+        if surface.range(of: #"^[+-]?[0-9]+(?:\.[0-9]+)?\s+[sS]$"#, options: .regularExpression) != nil,
+           let separated, let last = separated.last {
+            // For seconds versus siemens, Vision can select the other case.
+            // Compare actual ink to the shared baseline and digit height.
+            let digits = separated.dropLast().filter { "0123456789".contains($0.text) }
+            if digits.count >= 2, let reference = digits.map(\.bounds.height).max(), reference > 0,
+               digits.allSatisfy({ abs($0.bounds.minY - last.bounds.minY) <= reference * 0.12 }) {
+                let ratio = last.bounds.height / reference
+                let unit: String
+                switch ratio {
+                case ..<0.80: unit = "s"
+                case 0.92...: unit = "S"
+                default: unit = last.text
+                }
+                surface = String(surface.dropLast()) + unit
+                glyphs[glyphs.count - 1] = RecognizedRow.Glyph(text: unit, bounds: last.bounds)
+            }
+        }
         return RecognizedRow(text: surface.replacingOccurrences(of: "−", with: "-"), bounds: row.bounds, glyphs: glyphs)
     }
 
