@@ -220,6 +220,33 @@ final class MathCircleTests: XCTestCase {
     }
 
     @MainActor
+    func testRasterizedOpenStaxQuadraticKeepsItsSquare() throws {
+        guard let url = Bundle(for: Self.self).url(forResource: "OpenStax-CalculusVolume1-OP", withExtension: "pdf") else {
+            throw XCTSkip("The reader-tools workflow fetches the original PDF.")
+        }
+        let document = try XCTUnwrap(PDFDocument(url: url))
+        let page = try XCTUnwrap(document.page(at: 18)?.pageRef)
+        let crop = CGRect(x: 157, y: 453, width: 81.5, height: 17)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 8
+        let image = UIGraphicsImageRenderer(size: crop.size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: crop.size))
+            context.cgContext.translateBy(x: -crop.minX, y: crop.maxY)
+            context.cgContext.scaleBy(x: 1, y: -1)
+            context.cgContext.drawPDFPage(page)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "OpenStax-quadratic-scanned-square"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: XCTUnwrap(image.cgImage)))
+        let result = ScannedFormulaReading.readingResult(for: candidate)
+        XCTAssertEqual(result.status, .parsedOCR)
+        XCTAssertEqual(result.latex?.filter { !$0.isWhitespace }, "f(x)=3x^{2}+2x-1", result.sourceText)
+    }
+
+    @MainActor
     func testScannedFractionReadsUnitConversionFromPixels() throws {
         let size = CGSize(width: 290, height: 158)
         let format = UIGraphicsImageRendererFormat()
