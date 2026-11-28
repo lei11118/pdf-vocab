@@ -1,4 +1,5 @@
 import PDFKit
+import SwiftUI
 import UIKit
 import XCTest
 @testable import PdfVocab
@@ -255,7 +256,7 @@ final class MathCircleTests: XCTestCase {
     }
 
     @MainActor
-    func testRasterizedOpenStaxQuadraticKeepsItsSquare() throws {
+    func testRasterizedOpenStaxQuadraticKeepsItsSquare() async throws {
         guard let url = Bundle(for: Self.self).url(forResource: "OpenStax-CalculusVolume1-OP", withExtension: "pdf") else {
             throw XCTSkip("The reader-tools workflow fetches the original PDF.")
         }
@@ -279,6 +280,23 @@ final class MathCircleTests: XCTestCase {
         let result = ScannedFormulaReading.readingResult(for: candidate)
         XCTAssertEqual(result.status, .parsedOCR)
         XCTAssertEqual(result.latex?.filter { !$0.isWhitespace }, "f(x)=3x^{2}+2x-1", result.sourceText)
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 510, height: 470)
+        let controller = UIHostingController(rootView: MathMeaningCard(result: result, onClose: {}, sourceImage: image))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
+        try await Task.sleep(for: .milliseconds(150))
+        let card = UIGraphicsImageRenderer(size: window.bounds.size).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let preview = XCTAttachment(image: card)
+        preview.name = "OpenStax-quadratic-math-card-original-and-rendering"
+        preview.lifetime = .keepAlways
+        add(preview)
     }
 
     @MainActor
