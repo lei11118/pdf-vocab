@@ -193,9 +193,10 @@ enum ScannedFormulaReading {
             let start = index
             let base = glyphs[start - 1]
             let baseCharacter = characters[offsets[start - 1]]
+            let minimumBaseHeight = largest * (baseCharacter.isLowercase ? 0.55 : 0.72)
             guard (baseCharacter.isLetter || baseCharacter.isNumber || ")]".contains(baseCharacter)),
                   abs(base.bounds.minY - baseline) <= largest * 0.17,
-                  base.bounds.height >= largest * 0.72 else { index += 1; continue }
+                  base.bounds.height >= minimumBaseHeight else { index += 1; continue }
             while index < glyphs.count, superscript[characters[offsets[index]]] != nil,
                   raised(glyphs[index]),
                   glyphs[index].bounds.minX - glyphs[index - 1].bounds.maxX <= largest * 0.47 {
