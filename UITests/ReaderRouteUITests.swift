@@ -568,8 +568,11 @@ extension ReaderRouteUITests {
             $0["scrollY"] is Double && ($0["page"] as? Int) == 0
         }
         let initialOffset = try XCTUnwrap(initial?["scrollY"] as? Double)
+        app.buttons["标记模式"].tap()
+        XCTAssertTrue(app.buttons["回到阅读模式"].waitForExistence(timeout: 5))
         let tool = app.buttons["reader.formula-circle-tool"]
         XCTAssertTrue(tool.waitForExistence(timeout: 10))
+        XCTAssertTrue(tool.isHittable, "The writing palette can arm the formula tool directly")
         tool.tap()
         let instruction = app.staticTexts["reader.formula-circle-instruction"]
         XCTAssertTrue(instruction.waitForExistence(timeout: 5))

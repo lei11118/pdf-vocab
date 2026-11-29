@@ -693,6 +693,7 @@ struct ReaderView: View {
                 onUndo: { readerHandle.coordinator?.undoInk() },
                 onRedo: { readerHandle.coordinator?.redoInk() },
                 onExitWriting: { markMode = false },
+                onCircleFormula: { setFormulaCircle(true) },
                 onDockDragChanged: { translation in handleDockDrag(translation) },
                 onDockDragEnded: { endDockDrag() },
                 onDockReset: { resetDock() }

@@ -14,6 +14,7 @@ struct PencilPaletteView: View {
     var onRedo: () -> Void
     /// v0.16.0:从书写回到选词阅读;nil 时不显示退出入口。
     var onExitWriting: (() -> Void)? = nil
+    var onCircleFormula: (() -> Void)? = nil
     /// v0.24.0:工具条自由拖动 —— 按住左侧握把拖动(位移在屏幕坐标系里算,避免跟手回环)。
     var onDockDragChanged: ((CGSize) -> Void)? = nil
     var onDockDragEnded: (() -> Void)? = nil
@@ -132,6 +133,11 @@ struct PencilPaletteView: View {
             .accessibilityLabel(expanded ? "收起笔刷选项" : "展开颜色与笔宽")
 
             divider
+
+            if let onCircleFormula {
+                compactIcon("lasso", label: "圈识公式", action: onCircleFormula)
+                    .accessibilityIdentifier("reader.formula-circle-tool")
+            }
 
             if let onExitWriting {
                 compactIcon("text.cursor", label: "回到阅读模式", action: onExitWriting)
