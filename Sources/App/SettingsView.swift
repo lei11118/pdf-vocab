@@ -124,19 +124,19 @@ struct SettingsView: View {
                     Button {
                         exportBackup()
                     } label: {
-                        Label(backupState == .exporting ? "正在导出…" : "导出数据库备份", systemImage: "square.and.arrow.up")
+                        Label(backupState == .exporting ? "正在导出…" : "导出书库备份", systemImage: "square.and.arrow.up")
                     }
                     .disabled(backupState != .idle)
                     Button {
                         showRestorePicker = true
                     } label: {
-                        Label(backupState == .importing ? "正在恢复…" : "从备份恢复数据库", systemImage: "arrow.counterclockwise")
+                        Label(backupState == .importing ? "正在恢复…" : "从备份恢复书库", systemImage: "arrow.counterclockwise")
                     }
                     .disabled(backupState != .idle)
                 } header: {
                     Text("数据(仅存本机)")
                 } footer: {
-                    Text("备份包含本机数据库和知识图谱图片。请另行保留 PDF 文件、导入的词典和设置。")
+                    Text("备份包含本机数据库、书库中的 PDF 副本和知识图谱图片。请另行保留导入的词典和设置。")
                 }
                 dictionarySection
             }
@@ -254,14 +254,13 @@ struct SettingsView: View {
         backupState = .exporting
         let db = self.db
         Task { @MainActor in
-            let url = await Task.detached(priority: .userInitiated) { () -> URL? in
-                try? BackupService.exportBackup(db: db)
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try BackupService.exportBackup(db: db) }
             }.value
             backupState = .idle
-            if let url {
-                shareFile = ShareFileItem(url: url)
-            } else {
-                restoreMessage = "导出失败,请重试。"
+            switch result {
+            case .success(let url): shareFile = ShareFileItem(url: url)
+            case .failure(let error): restoreMessage = "导出失败：\(error.localizedDescription)"
             }
         }
     }
@@ -272,8 +271,7 @@ struct SettingsView: View {
         Task { @MainActor in
             let errorText: String? = await Task.detached(priority: .userInitiated) { () -> String? in
                 do {
-                    let snapshot = try BackupService.extractDatabase(from: url)
-                    try db.replaceDatabase(withFileAt: snapshot)
+                    try BackupService.restoreBackup(from: url, to: db)
                     return nil
                 } catch {
                     return error.localizedDescription

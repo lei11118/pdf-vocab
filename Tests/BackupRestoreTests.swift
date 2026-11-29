@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import XCTest
+import ZIPFoundation
 @testable import PdfVocab
 
 final class BackupRestoreTests: XCTestCase {
@@ -49,6 +50,85 @@ final class BackupRestoreTests: XCTestCase {
             try self.addFolder("after-rejection", to: live)
             XCTAssertEqual(try self.folderIDs(in: live), ["after-rejection", "existing"])
         }
+    }
+
+    @MainActor
+    func testLibraryBackupRestoresPDFBytesReadingStateAndGraphImages() throws {
+        try withDatabases { directory, live, source in
+            let from = directory.appendingPathComponent("source-assets", isDirectory: true)
+            let to = directory.appendingPathComponent("restored-assets", isDirectory: true)
+            try FileManager.default.createDirectory(at: from, withIntermediateDirectories: true)
+            let record = try self.addBook(to: source, directory: from)
+            let image = Data([137, 80, 78, 71])
+            try image.write(to: from.appendingPathComponent("saved.png"))
+
+            let zip = try BackupService.exportBackup(db: source, pdfDirectory: from, graphDirectory: from)
+            defer { try? FileManager.default.removeItem(at: zip) }
+            try BackupService.restoreBackup(from: zip, to: live, pdfDirectory: to, graphDirectory: to)
+
+            XCTAssertEqual(try live.dbQueue.read { try DocumentRecord.fetchOne($0, key: record.id) }, record)
+            XCTAssertEqual(try Data(contentsOf: to.appendingPathComponent(record.fileName)),
+                           try Data(contentsOf: from.appendingPathComponent(record.fileName)))
+            XCTAssertEqual(try Data(contentsOf: to.appendingPathComponent("saved.png")), image)
+        }
+    }
+
+    @MainActor
+    func testChangedArchivePDFLeavesDatabaseAndDestinationIntact() throws {
+        try withDatabases { directory, live, source in
+            try self.addFolder("existing", to: live)
+            let from = directory.appendingPathComponent("source-assets", isDirectory: true)
+            let to = directory.appendingPathComponent("restored-assets", isDirectory: true)
+            try FileManager.default.createDirectory(at: from, withIntermediateDirectories: true)
+            let record = try self.addBook(to: source, directory: from)
+            let zip = try BackupService.exportBackup(db: source, pdfDirectory: from, graphDirectory: from)
+            defer { try? FileManager.default.removeItem(at: zip) }
+            let modified = directory.appendingPathComponent("changed.pdf")
+            try Data("different file".utf8).write(to: modified)
+            do {
+                let archive = try Archive(url: zip, accessMode: .update)
+                let path = "PDFs/" + record.fileName
+                try archive.remove(XCTUnwrap(archive[path]))
+                try archive.addEntry(with: path, fileURL: modified)
+            }
+
+            XCTAssertThrowsError(try BackupService.restoreBackup(from: zip, to: live, pdfDirectory: to,
+                                                                 graphDirectory: to))
+            XCTAssertEqual(try self.folderIDs(in: live), ["existing"])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: to.path))
+        }
+    }
+
+    func testDatabaseOnlyLegacyArchiveCanStillRestore() throws {
+        try withDatabases { directory, live, source in
+            try self.addFolder("legacy", to: source)
+            let snapshot = directory.appendingPathComponent("readword.sqlite")
+            try source.snapshotTo(url: snapshot)
+            let zip = directory.appendingPathComponent("legacy.zip")
+            do {
+                let archive = try Archive(url: zip, accessMode: .create)
+                try archive.addEntry(with: "readword.sqlite", fileURL: snapshot)
+            }
+            try BackupService.restoreBackup(from: zip, to: live, pdfDirectory: directory,
+                                            graphDirectory: directory)
+            XCTAssertEqual(try self.folderIDs(in: live), ["legacy"])
+        }
+    }
+
+    @MainActor
+    private func addBook(to database: AppDatabase, directory: URL) throws -> DocumentRecord {
+        let original = directory.appendingPathComponent("source.pdf")
+        let data = HumanReadingAuditFixture.nativePDF()
+        try data.write(to: original)
+        let sha = try DocumentStore.sha256(ofFileAt: original)
+        let filename = sha + ".pdf"
+        let asset = directory.appendingPathComponent(filename)
+        try FileManager.default.moveItem(at: original, to: asset)
+        let record = DocumentRecord(sha256: sha, title: "物理备份样本", fileName: filename, pageCount: 2,
+                                    hasTextLayer: true, importedAt: Date(timeIntervalSince1970: 0),
+                                    lastPage: 1, pageX: 0.12, pageY: 0.21, zoom: 2, zoomAuto: false)
+        try database.dbQueue.write { try record.insert($0) }
+        return record
     }
 
     private func withDatabases(_ test: (URL, AppDatabase, AppDatabase) throws -> Void) throws {

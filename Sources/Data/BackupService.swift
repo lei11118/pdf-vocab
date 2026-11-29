@@ -1,85 +1,214 @@
 import Foundation
+import GRDB
 import SwiftUI
 import UniformTypeIdentifiers
 import ZIPFoundation
 
-/// P2(v0.12.0,M7):数据备份 / 恢复(纯本地,无云端 → 手动备份是最后防线)。
-/// 备份 = 整库一致性快照(VACUUM INTO)+ manifest → zip;恢复 = 校验后热替换数据库。
+/// Creates local archives and installs verified assets before publishing restored records.
 enum BackupService {
+    private static let databasePath = "readword.sqlite"
+    private static let manifestPath = "manifest.json"
+    private static let pdfPrefix = "PDFs/"
+    private static let graphPrefix = "KnowledgeGraphAssets/"
 
-    /// 导出:生成备份 zip(经分享面板保存到「文件」App)。
+    private struct Manifest: Codable {
+        let format: Int
+        var entries: [String: String]?
+    }
+
     static func exportBackup(db: AppDatabase) throws -> URL {
-        let fm = FileManager.default
-        let tmp = fm.temporaryDirectory
-            .appendingPathComponent("yuewen-backup-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: tmp) }
-        try db.snapshotTo(url: tmp.appendingPathComponent("readword.sqlite"))
-        let manifest: [String: Any] = [
-            "app": "跃文",
-            "format": 1,
-            "exportedAt": ISO8601DateFormatter().string(from: Date()),
-        ]
-        if let data = try? JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys, .prettyPrinted]) {
-            try data.write(to: tmp.appendingPathComponent("manifest.json"))
+        try exportBackup(db: db, pdfDirectory: DocumentStore(db: db).pdfDirectory,
+                         graphDirectory: GraphAssets.directory())
+    }
+
+    static func exportBackup(db: AppDatabase, pdfDirectory: URL, graphDirectory: URL) throws -> URL {
+        try withStage { stage in
+            let fm = FileManager.default
+            let database = stage.appendingPathComponent(databasePath)
+            try db.snapshotTo(url: database)
+            let records = try snapshotRecords(at: database)
+            let pdfs = try pdfEntries(for: records)
+            let assets = try fm.contentsOfDirectory(at: graphDirectory, includingPropertiesForKeys: [.isRegularFileKey])
+                .filter { isGraphAsset($0.lastPathComponent) }
+
+            let zip = fm.temporaryDirectory.appendingPathComponent("跃文备份-\(UUID().uuidString).zip")
+            let archive = try Archive(url: zip, accessMode: .create)
+            do {
+                var checksums = [databasePath: try DocumentStore.sha256(ofFileAt: database)]
+                try archive.addEntry(with: databasePath, fileURL: database)
+                for (path, expected) in pdfs.sorted(by: { $0.key < $1.key }) {
+                    let source = pdfDirectory.appendingPathComponent(String(path.dropFirst(pdfPrefix.count)))
+                    guard isRegularFile(source) else { throw BackupError.missingPDF(source.lastPathComponent) }
+                    checksums[path] = try addAsset(at: source, as: path, stagedIn: stage, to: archive, expected: expected)
+                }
+                for source in assets {
+                    let path = graphPrefix + source.lastPathComponent
+                    checksums[path] = try addAsset(at: source, as: path, stagedIn: stage, to: archive)
+                }
+                let manifest = stage.appendingPathComponent(manifestPath)
+                try JSONEncoder().encode(Manifest(format: 2, entries: checksums)).write(to: manifest)
+                try archive.addEntry(with: manifestPath, fileURL: manifest)
+            } catch {
+                try? fm.removeItem(at: zip)
+                throw error
+            }
+            DiagLog.log("backup: exported database and assets")
+            return zip
         }
-        let zipURL = fm.temporaryDirectory
-            .appendingPathComponent("跃文备份-\(Int(Date().timeIntervalSince1970)).zip")
-        try? fm.removeItem(at: zipURL)
-        let archive = try Archive(url: zipURL, accessMode: .create)
-        try archive.addEntry(with: "readword.sqlite", relativeTo: tmp)
-        try archive.addEntry(with: "manifest.json", relativeTo: tmp)
-        if let assets = try? GraphAssets.directory() {
-            for url in (try? fm.contentsOfDirectory(at: assets, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
-                where ["png", "jpg"].contains(url.pathExtension) {
-                try archive.addEntry(with: "KnowledgeGraphAssets/" + url.lastPathComponent, fileURL: url)
+    }
+
+    static func restoreBackup(from zip: URL, to db: AppDatabase) throws {
+        try restoreBackup(from: zip, to: db, pdfDirectory: DocumentStore(db: db).pdfDirectory,
+                          graphDirectory: GraphAssets.directory())
+    }
+
+    static func restoreBackup(from zip: URL, to db: AppDatabase, pdfDirectory: URL, graphDirectory: URL) throws {
+        try withStage { stage in
+            let fm = FileManager.default
+            let scope = zip.startAccessingSecurityScopedResource()
+            defer { if scope { zip.stopAccessingSecurityScopedResource() } }
+            guard let archive = try? Archive(url: zip, accessMode: .read) else { throw BackupError.badArchive }
+
+            var entries: [String: Entry] = [:]
+            for entry in archive where entry.path == manifestPath || entry.path == databasePath
+                || entry.path.hasPrefix(pdfPrefix) || entry.path.hasPrefix(graphPrefix) {
+                guard entries[entry.path] == nil, entry.type == .file else { throw BackupError.invalidManifest }
+                entries[entry.path] = entry
+            }
+            let manifest: Manifest
+            if let entry = entries.removeValue(forKey: manifestPath) {
+                guard entry.uncompressedSize <= 8 * 1024 * 1024 else { throw BackupError.invalidManifest }
+                let manifestURL = stage.appendingPathComponent(manifestPath)
+                try extract(entry, from: archive, to: manifestURL)
+                manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL))
+            } else {
+                manifest = Manifest(format: 1)
+            }
+            guard let database = entries[databasePath],
+                  manifest.format == 1 || manifest.format == 2 else { throw BackupError.invalidManifest }
+            let paths = Set(entries.keys)
+            let checksums = manifest.entries ?? [:]
+            if manifest.format == 2 {
+                guard paths == Set(checksums.keys), checksums.values.allSatisfy(isDigest),
+                      paths.allSatisfy(isSupportedPath) else { throw BackupError.invalidManifest }
+            } else {
+                guard !paths.contains(where: { $0.hasPrefix(pdfPrefix) }) else { throw BackupError.invalidManifest }
+            }
+            let snapshot = stage.appendingPathComponent(databasePath)
+            try extract(database, from: archive, to: snapshot, expected: checksums[databasePath])
+            try db.replaceDatabase(withFileAt: snapshot) { records in
+                let pdfs = try pdfEntries(for: records)
+                if manifest.format == 2 {
+                    guard pdfs == checksums.filter({ $0.key.hasPrefix(pdfPrefix) })
+                    else { throw BackupError.invalidManifest }
+                }
+                var stagedAssets: [(URL, URL, String?)] = []
+                for (path, entry) in entries.sorted(by: { $0.key < $1.key }) where path != databasePath {
+                    guard isSupportedPath(path) else { throw BackupError.invalidManifest }
+                    let destinationRoot = path.hasPrefix(pdfPrefix) ? pdfDirectory : graphDirectory
+                    let destination = destinationRoot.appendingPathComponent(String(path.split(separator: "/")[1]))
+                    let temporary = stage.appendingPathComponent(UUID().uuidString)
+                    let expected = checksums[path]
+                    try extract(entry, from: archive, to: temporary, expected: expected)
+                    stagedAssets.append((temporary, destination, expected))
+                }
+                // Check all existing assets before installing any missing ones.
+                for (_, url, expected) in stagedAssets where fm.fileExists(atPath: url.path) {
+                    guard isRegularFile(url) else { throw BackupError.assetConflict(url.lastPathComponent) }
+                    if let expected, try DocumentStore.sha256(ofFileAt: url) != expected {
+                        throw BackupError.assetConflict(url.lastPathComponent)
+                    }
+                }
+                for (temporary, url, _) in stagedAssets where !fm.fileExists(atPath: url.path) {
+                    try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(at: temporary, to: url)
+                }
             }
         }
-        DiagLog.log("backup: exported \(zipURL.lastPathComponent)")
-        return zipURL
     }
 
-    /// 从备份 zip 解出数据库快照到临时文件;校验 SQLite 魔数。
-    static func extractDatabase(from zipURL: URL) throws -> URL {
+    private static func snapshotRecords(at url: URL) throws -> [DocumentRecord] {
+        var config = Configuration()
+        config.readonly = true
+        return try DatabaseQueue(path: url.path, configuration: config).read { try DocumentRecord.fetchAll($0) }
+    }
+
+    private static func pdfEntries(for records: [DocumentRecord]) throws -> [String: String] {
+        var entries: [String: String] = [:]
+        for record in records {
+            guard isDigest(record.sha256), record.fileName == record.sha256 + ".pdf" else {
+                throw BackupError.invalidManifest
+            }
+            entries[pdfPrefix + record.fileName] = record.sha256
+        }
+        return entries
+    }
+
+    private static func isDigest(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private static func isGraphAsset(_ name: String) -> Bool {
+        !name.contains("/") && !name.contains("\\") && !name.contains("..") &&
+            ["png", "jpg"].contains(URL(fileURLWithPath: name).pathExtension)
+    }
+
+    private static func isSupportedPath(_ path: String) -> Bool {
+        if path == databasePath { return true }
+        if path.hasPrefix(graphPrefix) { return isGraphAsset(String(path.dropFirst(graphPrefix.count))) }
+        return path.hasPrefix(pdfPrefix) && path.hasSuffix(".pdf") &&
+            isDigest(String(path.dropFirst(pdfPrefix.count).dropLast(4)))
+    }
+
+    private static func isRegularFile(_ url: URL) -> Bool {
+        let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        return values?.isRegularFile == true && values?.isSymbolicLink != true
+    }
+
+    private static func addAsset(at source: URL, as path: String, stagedIn stage: URL,
+                                 to archive: Archive, expected: String? = nil) throws -> String {
         let fm = FileManager.default
-        let tmp = fm.temporaryDirectory
-            .appendingPathComponent("yuewen-restore-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
-        guard let archive = try? Archive(url: zipURL, accessMode: .read) else {
-            throw BackupError.badArchive
-        }
-        guard let entry = archive["readword.sqlite"] else {
-            throw BackupError.missingDatabase
-        }
-        let dest = tmp.appendingPathComponent("readword.sqlite")
-        _ = try archive.extract(entry, to: dest)
-        let handle = try FileHandle(forReadingFrom: dest)
-        defer { try? handle.close() }
-        let magic = handle.readData(ofLength: 16)
-        guard magic.starts(with: Data("SQLite format 3".utf8)) else {
-            throw BackupError.notSQLite
-        }
-        // Asset names are UUIDs; stage and validate paths before copying. Older
-        // database-only backups remain readable and current assets are retained.
-        for entry in archive where entry.type == .file && entry.path.hasPrefix("KnowledgeGraphAssets/") {
-            let name = String(entry.path.dropFirst("KnowledgeGraphAssets/".count))
-            guard ["png", "jpg"].contains(URL(fileURLWithPath:name).pathExtension) else { continue }
-            let target = try GraphAssets.url(name)
-            if !fm.fileExists(atPath:target.path) { _ = try archive.extract(entry,to:target) }
-        }
-        return dest
+        guard isRegularFile(source) else { throw BackupError.assetConflict(source.lastPathComponent) }
+        let copy = stage.appendingPathComponent(UUID().uuidString)
+        try fm.copyItem(at: source, to: copy)
+        defer { try? fm.removeItem(at: copy) }
+        let checksum = try DocumentStore.sha256(ofFileAt: copy)
+        guard expected == nil || expected == checksum else { throw BackupError.invalidChecksum(path) }
+        try archive.addEntry(with: path, fileURL: copy)
+        return checksum
     }
 
-    enum BackupError: LocalizedError {
+    private static func extract(_ entry: Entry, from archive: Archive, to url: URL, expected: String? = nil) throws {
+        guard try archive.extract(entry, to: url) == entry.checksum else {
+            throw BackupError.invalidChecksum(entry.path)
+        }
+        if let expected, try DocumentStore.sha256(ofFileAt: url) != expected {
+            throw BackupError.invalidChecksum(entry.path)
+        }
+    }
+
+    private static func withStage<T>(_ body: (URL) throws -> T) throws -> T {
+        let fm = FileManager.default
+        let stage = fm.temporaryDirectory.appendingPathComponent("yuewen-archive-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: stage) }
+        return try body(stage)
+    }
+
+    private enum BackupError: LocalizedError {
         case badArchive
-        case missingDatabase
-        case notSQLite
+        case invalidManifest
+        case invalidChecksum(String)
+        case missingPDF(String)
+        case assetConflict(String)
 
         var errorDescription: String? {
             switch self {
-            case .badArchive: return "不是有效的备份文件(.zip)"
-            case .missingDatabase: return "备份内缺少数据库文件"
-            case .notSQLite: return "备份数据库文件损坏"
+            case .badArchive: return "不是有效的备份文件。"
+            case .invalidManifest: return "备份清单不完整或格式不受支持。"
+            case .invalidChecksum(let path): return "备份文件校验失败：\(path)"
+            case .missingPDF(let name): return "书库缺少 PDF 副本：\(name)"
+            case .assetConflict(let name): return "本机已有同名但内容不同的文件：\(name)"
             }
         }
     }

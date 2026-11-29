@@ -28,7 +28,8 @@ final class AppDatabase: @unchecked Sendable {
     }
 
     /// Validate and migrate an isolated copy before touching the live queue.
-    func replaceDatabase(withFileAt source: URL) throws {
+    func replaceDatabase(withFileAt source: URL,
+                         prepareAssets: (([DocumentRecord]) throws -> Void)? = nil) throws {
         let fm = FileManager.default
         let stage = fm.temporaryDirectory.appendingPathComponent("restore-db-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stage, withIntermediateDirectories: false)
@@ -51,6 +52,9 @@ final class AppDatabase: @unchecked Sendable {
             guard try Row.fetchOne(db, sql: "PRAGMA foreign_key_check") == nil else {
                 throw RestoreError.invalidReferences
             }
+        }
+        if let prepareAssets {
+            try prepareAssets(candidate.read { try DocumentRecord.fetchAll($0) })
         }
         // GRDB serializes the destination write. SQLite replaces its contents
         // inside the backup transaction and rolls back incomplete steps.
