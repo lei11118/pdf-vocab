@@ -612,7 +612,34 @@ enum ScannedFormulaReading {
         return NativeFractionReadingSelection.safeParserText(compact)
     }
 
+    static func readSeparatedArithmetic(_ row: FractionRowImage) -> RecognizedRow? {
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let ink = separatedInkBounds(in: FractionRowImage(image: row.image, bounds: unit), minimumGap: 2)
+        guard ink.count == 3 else { return nil }
+        let baseline = max(ink[0].height, ink[2].height)
+        guard abs(ink[0].minY - ink[2].minY) <= baseline * 0.22,
+              abs(ink[1].midY - (ink[0].minY + ink[2].minY + baseline) / 2) <= baseline * 0.24,
+              let center = bitmapCrop(row.image, bounds: ink[1]),
+              let operation = PrintedMathDigit.mathOperator(in: center), "+-".contains(operation),
+              !Task.isCancelled,
+              let first = bitmapCrop(row.image, bounds: ink[0]), let left = PrintedMathDigit.operand(in: first),
+              let last = bitmapCrop(row.image, bounds: ink[2]), let right = PrintedMathDigit.operand(in: last),
+              (left.isNumber || right.isNumber), (left.isLetter || left.isNumber), (right.isLetter || right.isNumber)
+        else { return nil }
+        let characters = [left, operation, right]
+        let page = row.bounds
+        let glyphs = zip(characters, ink).map { character, box in
+            RecognizedRow.Glyph(text: String(character),
+                                bounds: CGRect(x: page.minX + box.minX * page.width, y: page.minY + box.minY * page.height,
+                                               width: box.width * page.width, height: box.height * page.height))
+        }
+        return RecognizedRow(text: String(characters), bounds: page, glyphs: glyphs)
+    }
+
     private static func recognizeFractionRow(_ row: FractionRowImage) -> RecognizedRow? {
+        // The text model can confidently reorder a short equation. Verify
+        // sufficiently separated operands with the actual left-to-right ink.
+        if let geometry = readSeparatedArithmetic(row) { return geometry }
         let width = row.image.width
         let height = row.image.height
         let margin = max(6, height / 4)

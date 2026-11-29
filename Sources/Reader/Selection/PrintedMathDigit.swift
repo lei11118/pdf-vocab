@@ -10,17 +10,30 @@ enum PrintedMathDigit {
     private static let characters = Array("0123456789")
 
     private struct Template: Sendable {
-        let digit: Int
+        let character: Character
         let ink: [UInt8]
     }
 
-    private static let templates: [Template] = {
-        let fontNames = ["TimesNewRomanPSMT", "Georgia", "ArialMT", "HelveticaNeue", "CourierNewPSMT", "Menlo-Regular"]
+    private static let digitTemplates = templates(
+        for: ["TimesNewRomanPSMT", "Georgia", "ArialMT", "HelveticaNeue", "CourierNewPSMT", "Menlo-Regular"],
+        characters: characters
+    )
+    private static let letters = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    private static let regularMathFonts = ["STIXGeneral-Regular", "STIXTwoMath-Regular", "TimesNewRomanPSMT"]
+    private static let operandTemplates = templates(
+        for: regularMathFonts, characters: characters + letters + ["×"]
+    ) + templates(
+        for: ["STIXGeneral-Italic", "STIXTwoText-Italic", "TimesNewRomanPS-ItalicMT"], characters: letters
+    )
+    private static let operatorTemplates = templates(for: regularMathFonts, characters: Array("+-−=×÷±"))
+
+    private static func templates(for fontNames: [String], characters: [Character]) -> [Template] {
         let offsets = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)]
         return fontNames.flatMap { name in
             let font = CTFontCreateWithName(name as CFString, 100, nil)
-            return characters.indices.flatMap { index -> [Template] in
-                var scalar = UniChar(48 + index)
+            return characters.flatMap { character -> [Template] in
+                guard let value = character.utf16.first else { return [] }
+                var scalar = value
                 var glyph = CGGlyph()
                 guard CTFontGetGlyphsForCharacters(font, &scalar, &glyph, 1),
                       let path = CTFontCreatePathForGlyph(font, glyph, nil) else { return [] }
@@ -32,16 +45,29 @@ enum PrintedMathDigit {
                 context.fillPath()
                 guard let image = context.makeImage() else { return [] }
                 return offsets.compactMap { x, y in
-                    feature(image, dx: x, dy: y).map { Template(digit: index, ink: $0) }
+                    feature(image, dx: x, dy: y).map { Template(character: character == "−" ? "-" : character, ink: $0) }
                 }
             }
         }
-    }()
+    }
 
     static func recognize(_ isolated: CGImage) -> Character? {
-        guard let cropped = tightInk(in: isolated), cropped.width >= 7, cropped.height >= 10,
+        match(isolated, templates: digitTemplates, minimumHeight: 10, threshold: 0.28, margin: 0.12)
+    }
+
+    static func operand(in image: CGImage) -> Character? {
+        match(image, templates: operandTemplates, minimumHeight: 10, threshold: 0.26, margin: 0.10)
+    }
+
+    static func mathOperator(in image: CGImage) -> Character? {
+        match(image, templates: operatorTemplates, minimumHeight: 2, threshold: 0.26, margin: 0.12)
+    }
+
+    private static func match(_ isolated: CGImage, templates: [Template], minimumHeight: Int,
+                              threshold: Double, margin: Double) -> Character? {
+        guard let cropped = tightInk(in: isolated), cropped.width >= 7, cropped.height >= minimumHeight,
               let observed = feature(cropped) else { return nil }
-        var scores = [Double](repeating: 1, count: characters.count)
+        var scores: [Character: Double] = [:]
         for template in templates {
             var difference = 0, union = 0
             for index in observed.indices {
@@ -49,12 +75,14 @@ enum PrintedMathDigit {
                 difference += abs(actual - model)
                 union += max(actual, model)
             }
-            if union > 0 { scores[template.digit] = min(scores[template.digit], Double(difference) / Double(union)) }
+            if union > 0 {
+                scores[template.character] = min(scores[template.character, default: 1], Double(difference) / Double(union))
+            }
         }
-        let ranked = scores.indices.sorted { scores[$0] < scores[$1] }
-        let best = ranked[0], runnerUp = ranked[1]
-        guard scores[best] <= 0.28, scores[runnerUp] - scores[best] >= 0.12 else { return nil }
-        return characters[best]
+        let ranked = scores.sorted { $0.value < $1.value }
+        guard ranked.count >= 2, ranked[0].value <= threshold,
+              ranked[1].value - ranked[0].value >= margin else { return nil }
+        return ranked[0].key
     }
 
     private static func tightInk(in image: CGImage) -> CGImage? {

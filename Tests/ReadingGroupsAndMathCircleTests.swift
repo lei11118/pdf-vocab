@@ -212,7 +212,8 @@ final class MathCircleTests: XCTestCase {
             let observed = (request.results ?? []).compactMap { result in
                 result.topCandidates(1).first.map { "\($0.string) (\($0.confidence), width=\(result.boundingBox.width))" }
             }
-            print("OpenStax radical \(name), ink \(part.image.width)x\(part.image.height): \(observed)")
+            let ordered = ScannedFormulaReading.readSeparatedArithmetic(part)?.text
+            print("OpenStax radical \(name), ink \(part.image.width)x\(part.image.height): \(observed), ordered=\(ordered ?? "unconfirmed")")
         }
         let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: bitmap))
         let result = ScannedFormulaReading.readingResult(for: candidate)
