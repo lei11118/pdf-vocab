@@ -374,6 +374,7 @@ enum ScannedFormulaReading {
     static func alignedSingleLine(_ recognizedText: String, image: CGImage, observationBounds: CGRect) -> Candidate {
         var text = recognizedText
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let horizontalScale = CGFloat(image.height) / CGFloat(image.width)
         let visible = text.filter { !$0.isWhitespace }
         let ink = visible.count <= 120
             ? separatedInkBounds(in: FractionRowImage(image: image, bounds: unit), minimumGap: 1, splitRaisedComponents: true)
@@ -386,7 +387,7 @@ enum ScannedFormulaReading {
                 let offsets = characters.indices.filter { !characters[$0].isWhitespace }
                 for index in glyphs.indices.dropFirst() where glyphs[index].text == "*" {
                     let box = ink[index]
-                    guard baseline.acceptsBase(glyphs[index - 1]), baseline.raised(box, after: ink[index - 1]),
+                    guard baseline.acceptsBase(glyphs[index - 1]), baseline.raised(box, after: ink[index - 1], horizontalScale: horizontalScale),
                           box.height >= baseline.height * 0.37 else { continue }
                     guard !Task.isCancelled,
                           let digit = readIsolatedDigit(in: image, bounds: box, nearby: glyphs) else { return .uncertain }
@@ -396,7 +397,7 @@ enum ScannedFormulaReading {
                 text = String(characters)
             }
         } else if ink.count == visible.count + 1,
-                  let position = omittedScriptPosition(text: visible, ink: ink) {
+                  let position = omittedScriptPosition(text: visible, ink: ink, horizontalScale: horizontalScale) {
             let knownBounds = ink.indices.filter { $0 != position }.map { ink[$0] }
             let known = zip(visible, knownBounds).map { RecognizedRow.Glyph(text: String($0.0), bounds: $0.1) }
             guard !Task.isCancelled,
@@ -408,7 +409,7 @@ enum ScannedFormulaReading {
             glyphs = zip(text.filter { !$0.isWhitespace }, ink).map { .init(text: String($0.0), bounds: $0.1) }
         }
         let relationText = restoreApproximateRelations(in: text, image: image, glyphs: &glyphs)
-        let surface = restoreRaisedNumbers(in: relationText, glyphs: glyphs)
+        let surface = restoreRaisedNumbers(in: relationText, glyphs: glyphs, horizontalScale: horizontalScale)
         if surface != relationText {
             glyphs = zip(surface.filter { !$0.isWhitespace }, glyphs).map {
                 .init(text: String($0.0), bounds: $0.1.bounds)
@@ -436,16 +437,24 @@ enum ScannedFormulaReading {
             guard let character = glyph.text.first,
                   character.isLetter || character.isNumber || ")]".contains(character) else { return false }
             let minimum = height * (character.isLowercase ? 0.55 : 0.72)
-            return abs(glyph.bounds.minY - y) <= height * 0.17 && glyph.bounds.height >= minimum
+            let bottom = glyph.bounds.minY - y
+            // Delimiters extend below the numeral baseline. Their centers
+            // must still line up with the body of the baseline characters.
+            if ")]".contains(character) {
+                return (-0.33...0.17).contains(bottom / height)
+                    && (0.22...0.72).contains((glyph.bounds.midY - y) / height)
+                    && glyph.bounds.height >= minimum
+            }
+            return abs(bottom) <= height * 0.17 && glyph.bounds.height >= minimum
         }
 
-        func raised(_ box: CGRect, after previous: CGRect) -> Bool {
+        func raised(_ box: CGRect, after previous: CGRect, horizontalScale: CGFloat) -> Bool {
             box.minY >= y + height * 0.38 && box.midY >= y + height * 0.67
-                && box.height <= height * 0.82 && box.minX - previous.maxX <= height * 0.47
+                && box.height <= height * 0.82 && box.minX - previous.maxX <= height * horizontalScale * 0.47
         }
     }
 
-    private static func omittedScriptPosition(text: String, ink: [CGRect]) -> Int? {
+    private static func omittedScriptPosition(text: String, ink: [CGRect], horizontalScale: CGFloat) -> Int? {
         let characters = Array(text)
         guard !characters.isEmpty else { return nil }
         let options = (1..<ink.count).filter { index in
@@ -455,7 +464,7 @@ enum ScannedFormulaReading {
             let glyphs = zip(characters, remaining).map { RecognizedRow.Glyph(text: String($0.0), bounds: $0.1) }
             guard let baseline = ScanBaseline(glyphs: glyphs), baseline.acceptsBase(glyphs[index - 1]),
                   box.height >= baseline.height * 0.37 else { return false }
-            return baseline.raised(box, after: previous)
+            return baseline.raised(box, after: previous, horizontalScale: horizontalScale)
         }
         return options.count == 1 ? options.first : nil
     }
@@ -508,7 +517,8 @@ enum ScannedFormulaReading {
         return "0123456789".contains(digit) ? digit : nil
     }
 
-    static func restoreRaisedNumbers(in text: String, glyphs: [RecognizedRow.Glyph]) -> String {
+    static func restoreRaisedNumbers(in text: String, glyphs: [RecognizedRow.Glyph],
+                                     horizontalScale: CGFloat = 1) -> String {
         let characters = Array(text)
         let offsets = characters.indices.filter { !characters[$0].isWhitespace }
         guard offsets.count == glyphs.count, glyphs.count >= 4 else { return text }
@@ -522,7 +532,7 @@ enum ScannedFormulaReading {
             let start = index
             guard baseline.acceptsBase(glyphs[start - 1]) else { index += 1; continue }
             while index < glyphs.count, superscript[characters[offsets[index]]] != nil,
-                  baseline.raised(glyphs[index].bounds, after: glyphs[index - 1].bounds) {
+                  baseline.raised(glyphs[index].bounds, after: glyphs[index - 1].bounds, horizontalScale: horizontalScale) {
                 index += 1
             }
             guard index > start else { index += 1; continue }
