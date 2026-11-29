@@ -170,7 +170,7 @@ final class MathCircleTests: XCTestCase {
     }
 
     @MainActor
-    func testRasterizedOpenStaxFractionPreservesTheExactRadicalScope() throws {
+    func testRasterizedOpenStaxFractionPreservesTheExactRadicalScope() async throws {
         guard let url = Bundle(for: Self.self).url(forResource: "OpenStax-CalculusVolume1-OP", withExtension: "pdf") else {
             throw XCTSkip("The reader-tools workflow fetches the original PDF.")
         }
@@ -196,6 +196,7 @@ final class MathCircleTests: XCTestCase {
         XCTAssertEqual(result.latex?.filter { !$0.isWhitespace }, #"\frac{\sqrt{x+2}-1}{x+1}"#, result.sourceText)
         guard case .fraction(let numerator, _) = candidate else { return XCTFail("Expected a fraction") }
         XCTAssertEqual(numerator.glyphs.first?.text, "√")
+        try await attachScannedFormulaCard(result, source: image, name: "OpenStax-scanned-radical-formula-card")
     }
 
     @MainActor
@@ -363,12 +364,16 @@ final class MathCircleTests: XCTestCase {
         let result = ScannedFormulaReading.readingResult(for: candidate)
         XCTAssertEqual(result.status, .parsedOCR)
         XCTAssertEqual(result.latex?.filter { !$0.isWhitespace }, "f(x)=3x^{2}+2x-1", result.sourceText)
+        try await attachScannedFormulaCard(result, source: image, name: "OpenStax-quadratic-math-card-original-and-rendering")
+    }
 
+    @MainActor
+    private func attachScannedFormulaCard(_ result: MathReadingResult, source: UIImage, name: String) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 510, height: 470)
-        let controller = UIHostingController(rootView: MathMeaningCard(result: result, onClose: {}, sourceImage: image))
+        let controller = UIHostingController(rootView: MathMeaningCard(result: result, onClose: {}, sourceImage: source))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKey() }
@@ -377,7 +382,7 @@ final class MathCircleTests: XCTestCase {
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
         let preview = XCTAttachment(image: card)
-        preview.name = "OpenStax-quadratic-math-card-original-and-rendering"
+        preview.name = name
         preview.lifetime = .keepAlways
         add(preview)
     }

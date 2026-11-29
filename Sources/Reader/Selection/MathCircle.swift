@@ -218,13 +218,29 @@ enum ScannedFormulaReading {
             while below < height && bytes[below * stride + center] < 150 { below += 1 }
             guard below - top <= max(4, height / 7) else { return nil }
 
-            var hookBottom = top
-            var hookRows = 0
-            for y in top..<height where (0..<bar.lowerBound).contains(where: { bytes[y * stride + $0] < 150 }) {
-                hookBottom = y
-                hookRows += 1
+            let hookWidth = bar.lowerBound + 2
+            var hookInk = (0..<(hookWidth * height)).map { index in
+                bytes[(index / hookWidth) * stride + index % hookWidth] < 150
             }
-            guard hookRows > height / 2, hookBottom > height * 2 / 3 else { return nil }
+            let seed = top * hookWidth + bar.lowerBound
+            var pending = [seed]
+            hookInk[seed] = false
+            var hookBottom = top, hookLeft = bar.lowerBound
+            while let next = pending.popLast() {
+                let x = next % hookWidth, y = next / hookWidth
+                hookLeft = min(hookLeft, x)
+                hookBottom = max(hookBottom, y)
+                for neighborY in max(0, y - 1)...min(height - 1, y + 1) {
+                    for neighborX in max(0, x - 1)...min(hookWidth - 1, x + 1) {
+                        let index = neighborY * hookWidth + neighborX
+                        if hookInk[index] {
+                            hookInk[index] = false
+                            pending.append(index)
+                        }
+                    }
+                }
+            }
+            guard hookLeft <= bar.lowerBound / 3, hookBottom > height * 2 / 3 else { return nil }
 
             func inkBox(xRange: Range<Int>, firstY: Int) -> CGRect? {
                 var left = width, right = -1, upper = height, lower = -1
@@ -239,7 +255,6 @@ enum ScannedFormulaReading {
             }
             let operandLeft = bar.lowerBound + 1
             guard let operand = inkBox(xRange: operandLeft..<end, firstY: below), operand.height >= 8,
-                  operand.minX >= CGFloat(operandLeft),
                   let bitmap = context.makeImage(), let operandImage = bitmap.cropping(to: operand) else { return nil }
             func pageBounds(_ box: CGRect) -> CGRect {
                 CGRect(x: row.bounds.minX + box.minX / CGFloat(width) * row.bounds.width,
@@ -252,7 +267,7 @@ enum ScannedFormulaReading {
                 guard outside.minX - operand.maxX >= 2, let outsideImage = bitmap.cropping(to: outside) else { return nil }
                 suffix = FractionRowImage(image: outsideImage, bounds: pageBounds(outside))
             }
-            let hook = CGRect(x: 0, y: top, width: bar.lowerBound, height: hookBottom - top + 1)
+            let hook = CGRect(x: hookLeft, y: top, width: bar.lowerBound - hookLeft, height: hookBottom - top + 1)
             return (pageBounds(hook), FractionRowImage(image: operandImage, bounds: pageBounds(operand)), suffix)
         }
     }
