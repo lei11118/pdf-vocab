@@ -159,7 +159,53 @@ enum ScannedFormulaReading {
             }
         }
         guard !Task.isCancelled else { return nil }
+        if let radicals = ScannedRadicalLine.separate(in: image) {
+            return recognizeRadicalLine(radicals)
+        }
         return recognizeSingleLine(in: image)
+    }
+
+    private static func recognizeRadicalLine(_ layout: ScannedRadicalLine) -> Candidate {
+        guard !Task.isCancelled, case .oneLine(let line) = recognizeSingleLine(in: layout.image),
+              !line.glyphs.isEmpty else { return .uncertain }
+        let glyphs = line.glyphs
+        var scopes: [Int: ClosedRange<Int>] = [:]
+        var claimed = Set<Int>()
+        for mark in layout.marks {
+            let band = mark.operandBand
+            let allowanceX = band.height * CGFloat(layout.image.height) / CGFloat(layout.image.width) * 0.13
+            let indices = glyphs.indices.filter { index in
+                let box = glyphs[index].bounds
+                return box.midX > band.minX && box.midX < band.maxX
+            }
+            guard let first = indices.first, let last = indices.last,
+                  indices.count == last - first + 1, claimed.isDisjoint(with: indices),
+                  indices.allSatisfy({ index in
+                      let box = glyphs[index].bounds
+                      return box.minX >= band.minX - allowanceX && box.maxX <= band.maxX + allowanceX
+                          && box.maxY <= band.maxY && box.minY >= band.minY - band.height * 0.17
+                  }),
+                  band.maxX - glyphs[last].bounds.maxX <= allowanceX * 4
+            else { return .uncertain }
+            let operand = indices.map { glyphs[$0].text }.joined()
+            guard NativeFractionReadingSelection.safeParserText(operand) != nil else { return .uncertain }
+            scopes[first] = first...last
+            claimed.formUnion(indices)
+        }
+        var surface = ""
+        for index in glyphs.indices {
+            if let scope = scopes[index] {
+                surface += "√{" + glyphs[scope].map(\.text).joined() + "}"
+            } else if !claimed.contains(index) {
+                surface += glyphs[index].text
+            }
+        }
+        guard let latex = NativeFractionReadingSelection.safeParserText(surface, includesRootScopeMarkers: true),
+              MathReadingService.resolve(latex)?.status == .parsedText else { return .uncertain }
+        let rootSigns = layout.marks.map { RecognizedRow.Glyph(text: "√", bounds: $0.hook) }
+        let bounds = rootSigns.reduce(line.bounds) { $0.union($1.bounds) }
+        return .oneLine(.init(text: surface, bounds: bounds, glyphs: glyphs + rootSigns,
+                              reconstructedLatex: latex))
     }
 
     private static func recognizeStackedFraction(in image: CGImage) -> Candidate? {
@@ -573,7 +619,7 @@ enum ScannedFormulaReading {
         case .oneLine(let recognized):
             let line = recognized.text
             text = line
-            if let parsed = MathReadingService.resolve(line), parsed.status == .parsedText {
+            if let parsed = MathReadingService.resolve(recognized.reconstructedLatex ?? line), parsed.status == .parsedText {
                 return MathReadingResult(sourceText: line, latex: parsed.latex, unicode: parsed.unicode,
                     explanation: "这是扫描识别的候选排版。请对照原图核对字母大小写、上下标和符号。",
                     status: .parsedOCR, ast: parsed.ast)

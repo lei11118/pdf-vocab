@@ -417,6 +417,54 @@ final class MathCircleTests: XCTestCase {
     }
 
     @MainActor
+    func testRasterizedOpenStaxEquationPreservesFiveRadicalsAndItsExponent() async throws {
+        guard let url = Bundle(for: Self.self).url(forResource: "OpenStax-CalculusVolume1-OP", withExtension: "pdf") else {
+            throw XCTSkip("The reader-tools workflow fetches the original PDF.")
+        }
+        let document = try XCTUnwrap(PDFDocument(url: url))
+        let page = try XCTUnwrap(document.page(at: 18)?.pageRef)
+        let crop = CGRect(x: 123.5, y: 301, width: 209.3, height: 16)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 8
+        let image = UIGraphicsImageRenderer(size: crop.size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: crop.size))
+            context.cgContext.translateBy(x: -crop.minX, y: crop.maxY)
+            context.cgContext.scaleBy(x: 1, y: -1)
+            context.cgContext.drawPDFPage(page)
+        }
+        let original = XCTAttachment(image: image)
+        original.name = "OpenStax-five-radicals-source"
+        original.lifetime = .keepAlways
+        add(original)
+        let bitmap = try XCTUnwrap(image.cgImage)
+        let layout = try XCTUnwrap(ScannedRadicalLine.separate(in: bitmap))
+        XCTAssertEqual(layout.marks.count, 5)
+        let cleaned = XCTAttachment(image: UIImage(cgImage: layout.image))
+        cleaned.name = "OpenStax-five-radicals-remaining-ink"
+        cleaned.lifetime = .keepAlways
+        add(cleaned)
+        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: bitmap))
+        let result = ScannedFormulaReading.readingResult(for: candidate)
+        let expected = try XCTUnwrap(MathReadingService.resolve(
+            #"f(sqrt{2})=3(sqrt{2})^{2}+2sqrt{2}-1=6+2sqrt{2}-1=5+2sqrt{2}"#
+        ))
+        XCTAssertEqual(result.status, .parsedOCR, result.sourceText)
+        XCTAssertEqual(result.ast, expected.ast, result.sourceText)
+        XCTAssertEqual(result.latex, expected.latex, result.sourceText)
+        guard case .oneLine(let line) = candidate else { return XCTFail("Expected a structured line") }
+        for mark in layout.marks {
+            let point = CGPoint(x: mark.hook.midX, y: mark.hook.midY)
+            let detail = ReaderCoordinator.scannedFractionDetail(at: point, crop: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                                                rows: [line], permitsWholeRow: false)
+            XCTAssertEqual(detail?.readingResult?.sourceText, "√")
+        }
+        let exponent = try XCTUnwrap(line.glyphs.first(where: { $0.text == "²" }))
+        XCTAssertTrue(exponent.bounds.midY > layout.marks[1].hook.midY)
+        try await attachScannedFormulaCard(result, source: image, name: "OpenStax-five-radicals-recognized-card")
+    }
+
+    @MainActor
     private func attachScannedFormulaCard(_ result: MathReadingResult, source: UIImage, name: String) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let previous = scene.windows.first { $0.isKeyWindow }
