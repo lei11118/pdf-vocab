@@ -515,7 +515,9 @@ final class MathCircleTests: XCTestCase {
             request.usesLanguageCorrection = false
             try? VNImageRequestHandler(cgImage: radicals?.image ?? bitmap).perform([request])
             let observations = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            let optical = radicals.flatMap { ScannedFormulaReading.recognizePrintedLine(in: $0.image)?.text }
+            let optical = radicals.flatMap {
+                ScannedFormulaReading.recognizePrintedLine(in: $0.image, transcript: observations.joined(separator: " "))?.text
+            }
             print("OpenStax reader crop: \(bitmap.width)x\(bitmap.height), marks=\(radicals?.marks.count ?? 0), text=\(observations), printed=\(optical ?? "unconfirmed")")
         }
         XCTAssertEqual(scanned.status, .parsedOCR, scanned.sourceText)

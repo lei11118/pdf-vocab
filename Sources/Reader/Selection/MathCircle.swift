@@ -167,28 +167,48 @@ enum ScannedFormulaReading {
 
     private static func recognizeRadicalLine(_ layout: ScannedRadicalLine) -> Candidate {
         guard !Task.isCancelled else { return .uncertain }
-        if case .oneLine(let line) = recognizeSingleLine(in: layout.image, allowsCollinearFragments: true),
-           let rebuilt = bindRadicals(in: layout, to: line) {
-            return rebuilt
+        let transcript: String?
+        if case .oneLine(let line) = recognizeSingleLine(in: layout.image, allowsCollinearFragments: true) {
+            if let rebuilt = bindRadicals(in: layout, to: line) { return rebuilt }
+            transcript = line.text
+        } else {
+            transcript = nil
         }
         // A line recognizer may split flat mathematical text or insert
         // punctuation into white space. Read actual separated ink in order.
-        guard let line = recognizePrintedLine(in: layout.image),
+        guard let line = recognizePrintedLine(in: layout.image, transcript: transcript),
               let rebuilt = bindRadicals(in: layout, to: line) else { return .uncertain }
         return rebuilt
     }
 
-    static func recognizePrintedLine(in image: CGImage) -> RecognizedRow? {
+    static func recognizePrintedLine(in image: CGImage, transcript: String? = nil) -> RecognizedRow? {
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
         let ink = separatedInkBounds(in: FractionRowImage(image: image, bounds: unit),
                                      minimumGap: 1, splitRaisedComponents: true)
         guard (3...64).contains(ink.count) else { return nil }
-        var text = ""
-        for box in ink {
-            guard !Task.isCancelled, let glyphImage = bitmapCrop(image, bounds: box),
-                  let glyph = PrintedMathDigit.lineGlyph(in: glyphImage) else { return nil }
-            text.append(glyph)
+        let scripts = Dictionary(uniqueKeysWithValues: zip("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻−", "0123456789+--"))
+        var hints = (transcript ?? "").filter { !$0.isWhitespace }.map { scripts[$0] ?? $0 }
+        // Only allow a single unaccounted-for colon, followed by complete
+        // left-to-right agreement of the remaining OCR and the actual ink.
+        if hints.count == ink.count + 1, hints.filter({ $0 == ":" }).count == 1 {
+            hints.removeAll { $0 == ":" }
         }
+        let canCorroborate = hints.count == ink.count
+        var usedHint = false
+        var text = ""
+        for (index, box) in ink.enumerated() {
+            guard !Task.isCancelled, let glyphImage = bitmapCrop(image, bounds: box) else { return nil }
+            if let glyph = PrintedMathDigit.lineGlyph(in: glyphImage) {
+                text.append(glyph)
+            } else if canCorroborate, !usedHint,
+                      let glyph = PrintedMathDigit.lineGlyph(in: glyphImage, corroborating: hints[index]) {
+                text.append(glyph)
+                usedHint = true
+            } else {
+                return nil
+            }
+        }
+        guard !usedHint || Array(text) == hints else { return nil }
         let bounds = ink.reduce(CGRect.null) { $0.union($1) }
         guard case .oneLine(let line) = alignedSingleLine(text, image: image, observationBounds: bounds),
               line.glyphs.count == ink.count else { return nil }
