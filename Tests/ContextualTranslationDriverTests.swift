@@ -7,7 +7,7 @@ import Vision
 
 @MainActor
 final class ContextualTranslationDriverTests: XCTestCase {
-    func testCachedCandidateSkipsAvailabilityAndTranslationSessionPath() async throws {
+    func testCachedCandidateSkipsAvailabilityAndTranslationBackend() async throws {
         let calls = DriverLifecycleCallCounter()
         let expected = ContextualTranslationCandidate(sourcePhrase: "read", translatedPhrase: "已缓存")
         let driver = ContextualTranslationDriver(availabilityProvider: {
@@ -24,10 +24,8 @@ final class ContextualTranslationDriverTests: XCTestCase {
         })
 
         await driver.prepare(try makeIdentity(selected: "read"))
-        await driver.translateWithInjectedTranslator()
 
         XCTAssertEqual(driver.state, .candidate(expected))
-        XCTAssertNil(driver.configuration)
         let snapshot = await calls.snapshot()
         XCTAssertEqual(snapshot.cacheLookups, 1)
         XCTAssertEqual(snapshot.availabilityChecks, 0)
@@ -45,7 +43,6 @@ final class ContextualTranslationDriverTests: XCTestCase {
                                                   translatedPhrase: "不应请求")
         })
         await cachedNoAlignmentDriver.prepare(try makeIdentity(selected: "read"))
-        await cachedNoAlignmentDriver.translateWithInjectedTranslator()
         XCTAssertEqual(cachedNoAlignmentDriver.state, .noAlignedResult)
         let negativeHitSnapshot = await calls.snapshot()
         XCTAssertEqual(negativeHitSnapshot.availabilityChecks, 0)
@@ -64,7 +61,6 @@ final class ContextualTranslationDriverTests: XCTestCase {
                                                                 throw ContextualTranslationError.selectedTokenNotAligned
                                                             })
         await noAlignmentDriver.prepare(try makeIdentity(selected: "read"))
-        await noAlignmentDriver.translateWithInjectedTranslator()
         XCTAssertEqual(noAlignmentDriver.state, .noAlignedResult)
 
         let errorDriver = ContextualTranslationDriver(availabilityProvider: { .installed },
@@ -73,7 +69,6 @@ final class ContextualTranslationDriverTests: XCTestCase {
                                                           throw ContextualTranslationError.invalidConfiguration
                                                       })
         await errorDriver.prepare(try makeIdentity(selected: "read"))
-        await errorDriver.translateWithInjectedTranslator()
         if case .failed = errorDriver.state {
             // A real configuration error stays distinct from a no-alignment result.
         } else {
@@ -81,7 +76,7 @@ final class ContextualTranslationDriverTests: XCTestCase {
         }
     }
 
-    func testInjectedPrepareAndTranslationCompleteForCurrentIdentity() async throws {
+    func testPrepareStartsInstalledTranslationWithoutAnotherViewTask() async throws {
         let driver = ContextualTranslationDriver(availabilityProvider: { .installed },
                                                  translator: { request in
                                                      ContextualTranslationCandidate(sourcePhrase: request.selectedSourcePhrase,
@@ -90,8 +85,6 @@ final class ContextualTranslationDriverTests: XCTestCase {
         let identity = try makeIdentity(selected: "read")
 
         await driver.prepare(identity)
-        XCTAssertEqual(driver.state, .translating)
-        await driver.translateWithInjectedTranslator()
 
         XCTAssertEqual(driver.state,
                        .candidate(ContextualTranslationCandidate(sourcePhrase: "read",
@@ -111,12 +104,10 @@ final class ContextualTranslationDriverTests: XCTestCase {
         let firstIdentity = try makeIdentity(selected: "read")
         let secondIdentity = try makeIdentity(selected: "books")
 
-        await driver.prepare(firstIdentity)
-        let oldTask = Task { await driver.translateWithInjectedTranslator() }
+        let oldTask = Task { await driver.prepare(firstIdentity) }
         await firstGate.waitUntilStarted()
 
         await driver.prepare(secondIdentity)
-        await driver.translateWithInjectedTranslator()
         let secondCandidate = ContextualTranslationCandidate(sourcePhrase: "books", translatedPhrase: "新选区")
         XCTAssertEqual(driver.state, .candidate(secondCandidate))
 
@@ -128,15 +119,22 @@ final class ContextualTranslationDriverTests: XCTestCase {
 
     func testDeactivationDropsAndCancelsInFlightInjectedTranslation() async throws {
         let gate = DriverTranslationGate()
-        let driver = ContextualTranslationDriver(availabilityProvider: { .installed },
-                                                 translator: { request in await gate.wait() })
+        let cancelled = expectation(description: "Cancellation reaches the installed translation backend")
+        let driver = ContextualTranslationDriver(availabilityProvider: { .installed }, translator: { _ in
+            await withTaskCancellationHandler {
+                await gate.wait()
+            } onCancel: {
+                cancelled.fulfill()
+            }
+        })
         let identity = try makeIdentity(selected: "read")
 
-        await driver.prepare(identity)
-        let task = Task { await driver.translateWithInjectedTranslator() }
+        let task = Task { await driver.prepare(identity) }
         await gate.waitUntilStarted()
+        XCTAssertEqual(driver.state, .translating)
         driver.deactivate()
         task.cancel()
+        await fulfillment(of: [cancelled], timeout: 3)
         await gate.resume(ContextualTranslationCandidate(sourcePhrase: "read", translatedPhrase: "过期结果"))
         await task.value
 
@@ -159,7 +157,6 @@ final class ContextualTranslationDriverTests: XCTestCase {
             XCTAssertEqual(identity.selection.tokens.map(\.sourceSurface), [surface])
 
             await driver.prepare(identity)
-            await driver.translateWithInjectedTranslator()
         }
 
         let requests = await capturedRequests.values()
@@ -315,7 +312,6 @@ final class ContextualTranslationDriverTests: XCTestCase {
                                                  })
 
         await driver.prepare(identity)
-        await driver.translateWithInjectedTranslator()
 
         XCTAssertEqual(driver.state,
                        .candidate(ContextualTranslationCandidate(sourcePhrase: "read",

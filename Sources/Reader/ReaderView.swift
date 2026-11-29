@@ -1468,7 +1468,7 @@ struct ReaderView: View {
             guard let request = try? ContextualTranslationRequest.make(for: selection),
                   !requests.contains(request) else { continue }
             requests.append(request)
-            _ = try? await AppleContextualTranslationAdapter.translate(request, using: session, cancelOwnedSession: true)
+            _ = try? await AppleContextualTranslationAdapter.translate(request, using: session)
         }
     }
 

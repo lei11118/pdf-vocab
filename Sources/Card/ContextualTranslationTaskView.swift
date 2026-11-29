@@ -72,14 +72,11 @@ final class ContextualTranslationDriver: ObservableObject {
     }
 
     @Published private(set) var state: State = .checking
-    @Published private(set) var configuration: TranslationSession.Configuration?
     private let injectedAvailabilityProvider: AvailabilityProvider?
     private let injectedCacheLookup: CacheLookup?
     private let injectedTranslator: Translator?
     private var generation: UInt64 = 0
     private var activeIdentity: Identity?
-    private var activeRequest: ContextualTranslationRequest?
-    private var activeRequestID: UUID?
 
     init(availabilityProvider: AvailabilityProvider? = nil,
          cacheLookup: CacheLookup? = nil,
@@ -99,19 +96,17 @@ final class ContextualTranslationDriver: ObservableObject {
         guard activeIdentity != identity else { return generation }
         generation &+= 1
         activeIdentity = identity
-        activeRequestID = nil
-        activeRequest = nil
-        configuration = nil
         state = identity.isEnabled ? .checking : .disabled
         DiagLog.log("context.translation.activate enabled=\(identity.isEnabled ? 1 : 0) surface=\(identity.presentation == .card ? "card" : "hover") generation=\(generation)")
         return generation
     }
 
     func prepare(_ identity: Identity) async {
-        let localGeneration = activate(identity)
-
-        guard isCurrent(identity, generation: localGeneration), !Task.isCancelled,
-              identity.isEnabled else { return }
+        guard !Task.isCancelled else { return }
+        activate(identity)
+        guard identity.isEnabled else { return }
+        generation &+= 1
+        let localGeneration = generation
         if identity.modelID != TranslationModel.systemID {
             await translateLocally(identity, generation: localGeneration)
             return
@@ -138,9 +133,6 @@ final class ContextualTranslationDriver: ObservableObject {
                     state = .noAlignedResult
                     DiagLog.log("context.translation.cache=no-alignment-hit")
                 }
-                activeRequest = nil
-                activeRequestID = nil
-                configuration = nil
                 return
             }
         } catch let error as ContextualTranslationError where error == .disabled {
@@ -180,16 +172,9 @@ final class ContextualTranslationDriver: ObservableObject {
 
         switch availability {
         case .installed:
-            activeRequest = request
-            activeRequestID = UUID()
             state = .translating
-            var next = TranslationSession.Configuration(
-                source: Locale.Language(identifier: StandaloneSentenceTranslationCache.sourceLanguageIdentifier),
-                target: Locale.Language(identifier: StandaloneSentenceTranslationCache.targetLanguageIdentifier)
-            )
-            next.invalidate()
-            configuration = next
             DiagLog.log("context.translation.availability=installed group=\(request.selectedPhraseGroup == nil ? 0 : 1)")
+            await translateInstalled(request, identity: identity, generation: localGeneration)
         case .supported:
             state = identity.presentation == .card
                 ? .needsPreparation
@@ -234,13 +219,6 @@ final class ContextualTranslationDriver: ObservableObject {
         }
     }
 
-    func translate(using session: TranslationSession) async {
-        guard #available(iOS 26.4, *) else { return }
-        await runTranslation { request in
-            try await AppleContextualTranslationAdapter.translate(request, using: session)
-        }
-    }
-
     private func lookupCachedResult(for request: ContextualTranslationRequest) async throws
         -> ContextualTranslationCacheHit? {
         if let injectedCacheLookup {
@@ -258,38 +236,33 @@ final class ContextualTranslationDriver: ObservableObject {
         )
     }
 
-    /// Internal injection seam for lifecycle tests; production views use the
-    /// system TranslationSession path above.
-    func translateWithInjectedTranslator() async {
-        guard let injectedTranslator else { return }
-        await runTranslation(using: injectedTranslator)
-    }
-
-    private func runTranslation(using translator: @escaping Translator) async {
-        guard let identity = activeIdentity,
-              let request = activeRequest,
-              let requestID = activeRequestID,
-              identity.isEnabled else { return }
-        let localGeneration = generation
-
+    private func translateInstalled(_ request: ContextualTranslationRequest,
+                                    identity: Identity, generation: UInt64) async {
         do {
-            let candidate = try await translator(request)
             try Task.checkCancellation()
-            guard isCurrent(identity, generation: localGeneration),
-                  activeRequestID == requestID,
-                  activeRequest == request,
-                  identity.isEnabled else {
+            let candidate: ContextualTranslationCandidate
+            if let injectedTranslator {
+                candidate = try await injectedTranslator(request)
+            } else {
+                guard #available(iOS 26.4, *) else {
+                    state = .unavailable("系统语境翻译需要 iPadOS 26.4 或更高版本。")
+                    return
+                }
+                let session = TranslationSession(
+                    installedSource: Locale.Language(identifier: StandaloneSentenceTranslationCache.sourceLanguageIdentifier),
+                    target: Locale.Language(identifier: StandaloneSentenceTranslationCache.targetLanguageIdentifier)
+                )
+                candidate = try await AppleContextualTranslationAdapter.translate(request, using: session)
+            }
+            try Task.checkCancellation()
+            guard isCurrent(identity, generation: generation) else {
                 DiagLog.log("context.translation.result=stale")
                 return
             }
             state = .candidate(candidate)
-            activeRequestID = nil
-            configuration = nil
             DiagLog.log("context.translation.result=accepted")
         } catch {
-            guard isCurrent(identity, generation: localGeneration),
-                  activeRequestID == requestID,
-                  identity.isEnabled,
+            guard isCurrent(identity, generation: generation),
                   !(error is CancellationError), !Task.isCancelled else {
                 if error is CancellationError || Task.isCancelled {
                     DiagLog.log("context.translation.result=cancelled")
@@ -304,8 +277,6 @@ final class ContextualTranslationDriver: ObservableObject {
             } else {
                 state = .failed(error.localizedDescription)
             }
-            activeRequestID = nil
-            configuration = nil
             let reason = (error as? ContextualTranslationError)?.diagnosticCode ?? "unexpected"
             DiagLog.log("context.translation.result=failed reason=\(reason)")
         }
@@ -314,9 +285,6 @@ final class ContextualTranslationDriver: ObservableObject {
     func deactivate() {
         generation &+= 1
         activeIdentity = nil
-        activeRequestID = nil
-        activeRequest = nil
-        configuration = nil
         state = .disabled
         DiagLog.log("context.translation.deactivate")
     }
@@ -326,8 +294,8 @@ final class ContextualTranslationDriver: ObservableObject {
     }
 }
 
-/// Shared TranslationSession host for the full contextual card and the compact
-/// hover bubble. Only the card offers language preparation UI.
+/// Hosts the contextual request for the card and hover bubble. The card also
+/// provides the separate language preparation UI.
 @MainActor
 struct ContextualTranslationTaskView: View {
     private struct TaskIdentity: Equatable {
@@ -381,10 +349,6 @@ struct ContextualTranslationTaskView: View {
         .task(id: taskIdentity) {
             guard readerWindowSurfaceActive, !Task.isCancelled else { return }
             await driver.prepare(identity)
-        }
-        .translationTask(readerWindowSurfaceActive ? driver.configuration : nil) { session in
-            guard readerWindowSurfaceActive, !Task.isCancelled else { return }
-            await driver.translate(using: session)
         }
         .onChange(of: taskIdentity) { _, newTaskIdentity in
             if newTaskIdentity.isSurfaceActive {

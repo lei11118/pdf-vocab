@@ -455,15 +455,14 @@ private extension ContextualTranslationFreshDecode {
     }
 }
 
-/// Uses the caller's session for an interactive request or installed-language prefetch.
+/// Uses a session owned by the interactive or prefetch task.
 @available(iOS 26.4, *)
 enum AppleContextualTranslationAdapter {
     static let backendVersion = "apple-attributed-token-alignment-v3-\(ProcessInfo.processInfo.operatingSystemVersionString)"
 
     @MainActor
     static func translate(_ request: ContextualTranslationRequest,
-                          using session: TranslationSession,
-                          cancelOwnedSession: Bool = false) async throws -> ContextualTranslationCandidate {
+                          using session: TranslationSession) async throws -> ContextualTranslationCandidate {
         let source = StandaloneSentenceTranslationCache.sourceLanguageIdentifier
         let target = StandaloneSentenceTranslationCache.targetLanguageIdentifier
         let reference = TranslationSessionReference(session: session)
@@ -474,9 +473,7 @@ enum AppleContextualTranslationAdapter {
                 backendVersion: backendVersion, using: translator
             )
         } onCancel: {
-            // SwiftUI owns its foreground session. A standalone prefetch
-            // session belongs to the cancelled task and can be stopped here.
-            if cancelOwnedSession { Task { @MainActor in reference.cancel() } }
+            Task { @MainActor in reference.cancel() }
         }
     }
 
