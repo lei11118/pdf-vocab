@@ -503,6 +503,20 @@ final class MathCircleTests: XCTestCase {
         coordinator.completeFormulaCircle((outline + [outline[0]]).map { view.convert($0, from: page) })
         await fulfillment(of: [received], timeout: 15)
         let scanned = try XCTUnwrap(info?.mathReadingResult)
+        let readerImage = try XCTUnwrap(info?.mathSourceImage)
+        let readerCrop = XCTAttachment(image: readerImage)
+        readerCrop.name = "OpenStax-five-radicals-reader-crop"
+        readerCrop.lifetime = .keepAlways
+        add(readerCrop)
+        if scanned.status != .parsedOCR, let bitmap = readerImage.cgImage {
+            let radicals = ScannedRadicalLine.separate(in: bitmap)
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            try? VNImageRequestHandler(cgImage: radicals?.image ?? bitmap).perform([request])
+            let observations = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            print("OpenStax reader crop: \(bitmap.width)x\(bitmap.height), marks=\(radicals?.marks.count ?? 0), text=\(observations)")
+        }
         XCTAssertEqual(scanned.status, .parsedOCR, scanned.sourceText)
         XCTAssertEqual(scanned.ast, expected.ast, scanned.sourceText)
         let hook = CGPoint(x: imageBox.minX + detail.midX * cropSize.width,

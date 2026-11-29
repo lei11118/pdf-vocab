@@ -1186,9 +1186,12 @@ final class ReaderCoordinator: NSObject {
             onFormulaCircleOutcome?("请缩小圈选范围到单个公式。")
             return
         }
-        // PDF-point crops can be tiny even when a reader zooms in to circle
-        // them. Give the OCR glyphs enough pixels without enlarging wide regions.
-        let scale = max(2, min(12, 1_800 / max(crop.width, crop.height), 72 / min(crop.width, crop.height)))
+        let longSide = max(crop.width, crop.height)
+        let shortSide = min(crop.width, crop.height)
+        // Long inline equations contain thin radical bars and small indices.
+        // Preserve the strokes with a taller bitmap while capping its width.
+        let preferredShortSide: CGFloat = crop.width >= crop.height * 5 ? 128 : 72
+        let scale = max(2, min(12, 1_800 / longSide, preferredShortSide / shortSide))
         guard let image = renderMathCrop(on: page, crop: crop, clippingTo: circle.path, scale: scale),
               let bitmap = image.cgImage else {
             onFormulaCircleOutcome?("请缩小圈选范围到单个公式。")
