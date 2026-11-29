@@ -1250,13 +1250,17 @@ final class ReaderCoordinator: NSObject {
                    width: normalized.width * crop.width, height: normalized.height * crop.height)
         }
         guard let row = rows.first(where: { pageRect($0.bounds).contains(point) }) else { return nil }
+        if !row.nestedRows.isEmpty,
+           let detail = scannedFractionDetail(at: point, crop: crop, rows: row.nestedRows) {
+            return detail
+        }
         let hits = row.glyphs.filter { pageRect($0.bounds).contains(point) }
         let glyph = hits.count == 1 ? hits.first : nil
         guard glyph != nil || permitsWholeRow else { return nil }
         let text = glyph?.text ?? row.text
         let rect = pageRect(glyph?.bounds ?? row.bounds)
         let symbol = glyph.map { MathSymbolReading.detail($0.text) }
-        let latex = symbol?.latex ?? ScannedFormulaReading.fractionRowLatex(text)
+        let latex = glyph == nil ? row.latex : symbol?.latex
         let reading = MathReadingResult(sourceText: text, latex: latex,
                                          unicode: text, explanation: symbol?.explanation ?? "扫描识别结果，请对照原图核对。",
                                          status: .parsedOCR, ast: symbol?.ast)

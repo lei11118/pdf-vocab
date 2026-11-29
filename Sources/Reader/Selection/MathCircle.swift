@@ -110,6 +110,23 @@ enum ScannedFormulaReading {
         let text: String
         let bounds: CGRect
         let glyphs: [Glyph]
+        let nestedRows: [RecognizedRow]
+        let reconstructedLatex: String?
+
+        init(text: String, bounds: CGRect, glyphs: [Glyph], nestedRows: [RecognizedRow] = [], reconstructedLatex: String? = nil) {
+            self.text = text
+            self.bounds = bounds
+            self.glyphs = glyphs
+            self.nestedRows = nestedRows
+            self.reconstructedLatex = reconstructedLatex
+        }
+
+        var latex: String? {
+            if nestedRows.count == 2 {
+                return ScannedFormulaReading.fractionLatex(numerator: nestedRows[0], denominator: nestedRows[1])
+            }
+            return reconstructedLatex ?? ScannedFormulaReading.fractionRowLatex(text)
+        }
 
         struct Glyph: Sendable {
             let text: String
@@ -126,13 +143,127 @@ enum ScannedFormulaReading {
     static func recognize(in image: CGImage) -> Candidate? {
         guard !Task.isCancelled else { return nil }
         if let rows = stackedFractionRows(in: image) {
-            guard !hasPrintedCancellation(in: image, rowBounds: [rows.numerator.bounds, rows.denominator.bounds]),
-                  !Task.isCancelled, let numerator = recognizeFractionRow(rows.numerator),
-                  !Task.isCancelled, let denominator = recognizeFractionRow(rows.denominator) else { return .uncertain }
+            guard !Task.isCancelled,
+                  let numerator = recognizeFractionPart(rows.numerator, original: image, remainingDepth: 1),
+                  !Task.isCancelled,
+                  let denominator = recognizeFractionPart(rows.denominator, original: image, remainingDepth: 1)
+            else { return .uncertain }
             return .fraction(numerator: numerator, denominator: denominator)
         }
         guard !Task.isCancelled else { return nil }
         return recognizeSingleLine(in: image)
+    }
+
+    private static func recognizeFractionPart(_ part: FractionRowImage, original: CGImage,
+                                              remainingDepth: Int) -> RecognizedRow? {
+        guard !Task.isCancelled else { return nil }
+        if let nested = stackedFractionRows(in: part.image) {
+            guard remainingDepth > 0 else { return nil }
+            func inOriginalCoordinates(_ child: FractionRowImage) -> FractionRowImage {
+                let local = child.bounds
+                let parent = part.bounds
+                let bounds = CGRect(x: parent.minX + local.minX * parent.width, y: parent.minY + local.minY * parent.height,
+                                    width: local.width * parent.width, height: local.height * parent.height)
+                return FractionRowImage(image: child.image, bounds: bounds)
+            }
+            guard let numerator = recognizeFractionPart(inOriginalCoordinates(nested.numerator), original: original,
+                                                        remainingDepth: remainingDepth - 1),
+                  let denominator = recognizeFractionPart(inOriginalCoordinates(nested.denominator), original: original,
+                                                          remainingDepth: remainingDepth - 1) else { return nil }
+            return RecognizedRow(text: fractionText(numerator: numerator, denominator: denominator), bounds: part.bounds,
+                                 glyphs: [], nestedRows: [numerator, denominator])
+        }
+        guard !hasPrintedCancellation(in: original, rowBounds: [part.bounds]) else { return nil }
+        if let radical = radicalBands(in: part) {
+            guard let operand = recognizeFractionRow(radical.operand), let operandLatex = operand.latex else { return nil }
+            var text = "√(\(operand.text))"
+            var latex = "\\sqrt{\(operandLatex)}"
+            var glyphs = [RecognizedRow.Glyph(text: "√", bounds: radical.hook)] + operand.glyphs
+            if let suffix = radical.suffix {
+                guard let tail = recognizeFractionRow(suffix), let first = tail.text.first,
+                      "+-".contains(first), let tailLatex = tail.latex else { return nil }
+                text += tail.text
+                latex += tailLatex
+                glyphs += tail.glyphs
+            }
+            return RecognizedRow(text: text, bounds: part.bounds, glyphs: glyphs, reconstructedLatex: latex)
+        }
+        return recognizeFractionRow(part)
+    }
+
+    /// The overbar determines where the root operand ends. A visible hook to
+    /// the left and background separation below the bar are required.
+    private static func radicalBands(in row: FractionRowImage)
+        -> (hook: CGRect, operand: FractionRowImage, suffix: FractionRowImage?)? {
+        let width = row.image.width, height = row.image.height
+        guard width >= 30, height >= 20,
+              let context = grayscaleContext(for: row.image, width: width, height: height),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        return withExtendedLifetime(context) {
+            let stride = context.bytesPerRow
+            var bar = 0..<0
+            var top = 0
+            for y in 0..<max(1, height / 5) {
+                var start = 0
+                for x in 0...width where x == width || bytes[y * stride + x] >= 150 {
+                    if x - start > bar.count { bar = start..<x; top = y }
+                    start = x + 1
+                }
+            }
+            guard bar.count >= max(18, Int(Double(width) * 0.28)),
+                  bar.lowerBound >= max(4, height / 7), bar.lowerBound <= width / 3 else { return nil }
+            let end = bar.upperBound
+            var below = top + 1
+            let center = (bar.lowerBound + end) / 2
+            while below < height && bytes[below * stride + center] < 150 { below += 1 }
+            guard below - top <= max(4, height / 7) else { return nil }
+
+            var hookBottom = top
+            var hookRows = 0
+            for y in top..<height where (0..<bar.lowerBound).contains(where: { bytes[y * stride + $0] < 150 }) {
+                hookBottom = y
+                hookRows += 1
+            }
+            guard hookRows > height / 2, hookBottom > height * 2 / 3 else { return nil }
+
+            func inkBox(xRange: Range<Int>, firstY: Int) -> CGRect? {
+                var left = width, right = -1, upper = height, lower = -1
+                for y in firstY..<height {
+                    for x in xRange where bytes[y * stride + x] < 150 {
+                        left = min(left, x); right = max(right, x)
+                        upper = min(upper, y); lower = max(lower, y)
+                    }
+                }
+                guard left <= right, upper <= lower else { return nil }
+                return CGRect(x: left, y: upper, width: right - left + 1, height: lower - upper + 1)
+            }
+            let operandLeft = bar.lowerBound + 1
+            guard let operand = inkBox(xRange: operandLeft..<end, firstY: below), operand.height >= 8,
+                  operand.minX >= CGFloat(operandLeft),
+                  let bitmap = context.makeImage(), let operandImage = bitmap.cropping(to: operand) else { return nil }
+            func pageBounds(_ box: CGRect) -> CGRect {
+                CGRect(x: row.bounds.minX + box.minX / CGFloat(width) * row.bounds.width,
+                       y: row.bounds.minY + (1 - box.maxY / CGFloat(height)) * row.bounds.height,
+                       width: box.width / CGFloat(width) * row.bounds.width,
+                       height: box.height / CGFloat(height) * row.bounds.height)
+            }
+            var suffix: FractionRowImage?
+            if let outside = inkBox(xRange: end..<width, firstY: below) {
+                guard outside.minX - operand.maxX >= 2, let outsideImage = bitmap.cropping(to: outside) else { return nil }
+                suffix = FractionRowImage(image: outsideImage, bounds: pageBounds(outside))
+            }
+            let hook = CGRect(x: 0, y: top, width: bar.lowerBound, height: hookBottom - top + 1)
+            return (pageBounds(hook), FractionRowImage(image: operandImage, bounds: pageBounds(operand)), suffix)
+        }
+    }
+
+    private static func fractionText(numerator: RecognizedRow, denominator: RecognizedRow) -> String {
+        "(\(numerator.text))/(\(denominator.text))"
+    }
+
+    private static func fractionLatex(numerator: RecognizedRow, denominator: RecognizedRow) -> String? {
+        guard let top = numerator.latex, let bottom = denominator.latex else { return nil }
+        return "\\frac{\(top)}{\(bottom)}"
     }
 
     private static func recognizeSingleLine(in image: CGImage) -> Candidate? {
@@ -395,13 +526,10 @@ enum ScannedFormulaReading {
         switch candidate {
         case .uncertain: text = nil
         case .fraction(let top, let bottom):
-            let numerator = top.text
-            let denominator = bottom.text
-            let source = "(\(numerator))/(\(denominator))"
+            let source = fractionText(numerator: top, denominator: bottom)
             text = source
-            if let numeratorLatex = fractionRowLatex(numerator),
-               let denominatorLatex = fractionRowLatex(denominator),
-               let parsed = MathReadingService.resolve("\\frac{\(numeratorLatex)}{\(denominatorLatex)}"),
+            if let latex = fractionLatex(numerator: top, denominator: bottom),
+               let parsed = MathReadingService.resolve(latex),
                parsed.status == .parsedText {
                 return MathReadingResult(sourceText: source, latex: parsed.latex, unicode: nil,
                     explanation: "已按原图中的横线分开识别分子和分母。请核对数字、符号和单位。",

@@ -169,6 +169,71 @@ final class MathCircleTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(result.latex).contains(#"\mathrm"#))
     }
 
+    @MainActor
+    func testRasterizedOpenStaxFractionPreservesTheExactRadicalScope() throws {
+        guard let url = Bundle(for: Self.self).url(forResource: "OpenStax-CalculusVolume1-OP", withExtension: "pdf") else {
+            throw XCTSkip("The reader-tools workflow fetches the original PDF.")
+        }
+        let document = try XCTUnwrap(PDFDocument(url: url))
+        let page = try XCTUnwrap(document.page(at: 172)?.pageRef)
+        let crop = CGRect(x: 154.1, y: 263, width: 43.7, height: 28)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 8
+        let image = UIGraphicsImageRenderer(size: crop.size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: crop.size))
+            context.cgContext.translateBy(x: -crop.minX, y: crop.maxY)
+            context.cgContext.scaleBy(x: 1, y: -1)
+            context.cgContext.drawPDFPage(page)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "OpenStax-scanned-radical-in-fraction"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: XCTUnwrap(image.cgImage)))
+        let result = ScannedFormulaReading.readingResult(for: candidate)
+        XCTAssertEqual(result.status, .parsedOCR)
+        XCTAssertEqual(result.latex?.filter { !$0.isWhitespace }, #"\frac{\sqrt{x+2}-1}{x+1}"#, result.sourceText)
+        guard case .fraction(let numerator, _) = candidate else { return XCTFail("Expected a fraction") }
+        XCTAssertEqual(numerator.glyphs.first?.text, "√")
+    }
+
+    @MainActor
+    func testScannedNestedFractionPreservesBothBarsAndItsInnerDenominator() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 266, height: 224), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 266, height: 224))
+            UIColor.black.setFill()
+            context.fill(CGRect(x: 81, y: 67, width: 104, height: 3))
+            context.fill(CGRect(x: 32, y: 143, width: 202, height: 3))
+            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.monospacedSystemFont(ofSize: 42, weight: .regular),
+                                                            .foregroundColor: UIColor.black]
+            for (text, y) in [("73", 8), ("91", 76), ("25", 153)] {
+                let string = text as NSString
+                string.draw(at: CGPoint(x: (266 - string.size(withAttributes: attributes).width) / 2, y: CGFloat(y)),
+                            withAttributes: attributes)
+            }
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "scanned-nested-fraction"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: XCTUnwrap(image.cgImage)))
+        let result = ScannedFormulaReading.readingResult(for: candidate)
+        XCTAssertEqual(result.status, .parsedOCR)
+        XCTAssertEqual(result.latex, #"\frac{\frac{73}{91}}{25}"#)
+        guard case .fraction(let numerator, let denominator) = candidate else { return XCTFail("Expected a nested fraction") }
+        let innerDenominator = try XCTUnwrap(numerator.nestedRows.last)
+        XCTAssertEqual(innerDenominator.text, "91")
+        let target = try XCTUnwrap(innerDenominator.glyphs.last).bounds
+        let detail = try XCTUnwrap(ReaderCoordinator.scannedFractionDetail(at: CGPoint(x: target.midX, y: target.midY),
+            crop: CGRect(x: 0, y: 0, width: 1, height: 1), rows: [numerator, denominator]))
+        XCTAssertTrue(detail.isGlyph)
+        XCTAssertEqual(detail.readingResult?.sourceText, "1")
+    }
+
     func testScanRestoresSignedExponentOnlyWhenInkIsRaised() throws {
         let text = "2.35 × 10 −9 s ≈ 2.35 ns"
         let characters = text.filter { !$0.isWhitespace }
