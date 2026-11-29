@@ -612,7 +612,29 @@ enum ScannedFormulaReading {
         return NativeFractionReadingSelection.safeParserText(compact)
     }
 
-    static func readSeparatedArithmetic(_ row: FractionRowImage) -> RecognizedRow? {
+    private struct SeparatedArithmetic {
+        let ink: [CGRect]
+        let characters: [Character?]
+
+        func reading(in page: CGRect) -> RecognizedRow? {
+            let verified = characters.compactMap { $0 }
+            guard verified.count == ink.count, verified[0].isNumber || verified[2].isNumber else { return nil }
+            let glyphs = zip(verified, ink).map { character, box in
+                RecognizedRow.Glyph(text: String(character),
+                                    bounds: CGRect(x: page.minX + box.minX * page.width, y: page.minY + box.minY * page.height,
+                                                   width: box.width * page.width, height: box.height * page.height))
+            }
+            return RecognizedRow(text: String(verified), bounds: page, glyphs: glyphs)
+        }
+
+        func agrees(with reading: String) -> Bool {
+            let visible = reading.filter { !$0.isWhitespace }.replacingOccurrences(of: "−", with: "-")
+            guard visible.count == ink.count else { return false }
+            return zip(characters, visible).allSatisfy { verified, candidate in verified == nil || verified == candidate }
+        }
+    }
+
+    private static func separatedArithmetic(_ row: FractionRowImage) -> SeparatedArithmetic? {
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
         let ink = separatedInkBounds(in: FractionRowImage(image: row.image, bounds: unit), minimumGap: 2)
         guard ink.count == 3 else { return nil }
@@ -621,25 +643,23 @@ enum ScannedFormulaReading {
               abs(ink[1].midY - (ink[0].minY + ink[2].minY + baseline) / 2) <= baseline * 0.24,
               let center = bitmapCrop(row.image, bounds: ink[1]),
               let operation = PrintedMathDigit.mathOperator(in: center), "+-".contains(operation),
-              !Task.isCancelled,
-              let first = bitmapCrop(row.image, bounds: ink[0]), let left = PrintedMathDigit.operand(in: first),
-              let last = bitmapCrop(row.image, bounds: ink[2]), let right = PrintedMathDigit.operand(in: last),
-              (left.isNumber || right.isNumber), (left.isLetter || left.isNumber), (right.isLetter || right.isNumber)
-        else { return nil }
-        let characters = [left, operation, right]
-        let page = row.bounds
-        let glyphs = zip(characters, ink).map { character, box in
-            RecognizedRow.Glyph(text: String(character),
-                                bounds: CGRect(x: page.minX + box.minX * page.width, y: page.minY + box.minY * page.height,
-                                               width: box.width * page.width, height: box.height * page.height))
-        }
-        return RecognizedRow(text: String(characters), bounds: page, glyphs: glyphs)
+              !Task.isCancelled else { return nil }
+        let left = bitmapCrop(row.image, bounds: ink[0]).flatMap(PrintedMathDigit.operand(in:))
+        let right = bitmapCrop(row.image, bounds: ink[2]).flatMap(PrintedMathDigit.operand(in:))
+        guard left.map({ $0.isLetter || $0.isNumber }) != false,
+              right.map({ $0.isLetter || $0.isNumber }) != false else { return nil }
+        return SeparatedArithmetic(ink: ink, characters: [left, operation, right])
+    }
+
+    static func readSeparatedArithmetic(_ row: FractionRowImage) -> RecognizedRow? {
+        separatedArithmetic(row)?.reading(in: row.bounds)
     }
 
     private static func recognizeFractionRow(_ row: FractionRowImage) -> RecognizedRow? {
-        // The text model can confidently reorder a short equation. Verify
-        // sufficiently separated operands with the actual left-to-right ink.
-        if let geometry = readSeparatedArithmetic(row) { return geometry }
+        // Vision can confidently reorder a short expression. Check each
+        // separable operand against its own ink before accepting the sequence.
+        let arithmetic = separatedArithmetic(row)
+        if let geometry = arithmetic?.reading(in: row.bounds) { return geometry }
         let width = row.image.width
         let height = row.image.height
         let margin = max(6, height / 4)
@@ -662,7 +682,7 @@ enum ScannedFormulaReading {
         var surface = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // Require the observation to cover the crop, including a possible leading sign.
         guard line.boundingBox.width * CGFloat(context.width) >= CGFloat(width) * 0.78,
-              fractionRowLatex(surface) != nil else { return nil }
+              fractionRowLatex(surface) != nil, arithmetic?.agrees(with: surface) != false else { return nil }
         // Accurate Vision observations are word-sized. Use the existing
         // fast character pass only when its reading matches the accurate text.
         let horizontalPadding = CGFloat(margin) / CGFloat(width) * row.bounds.width

@@ -56,7 +56,7 @@ enum PrintedMathDigit {
     }
 
     static func operand(in image: CGImage) -> Character? {
-        match(image, templates: operandTemplates, minimumHeight: 10, threshold: 0.26, margin: 0.10)
+        match(image, templates: operandTemplates, minimumHeight: 10, threshold: 0.26, margin: 0.10, closeMatchMargin: 0.065)
     }
 
     static func mathOperator(in image: CGImage) -> Character? {
@@ -64,7 +64,7 @@ enum PrintedMathDigit {
     }
 
     private static func match(_ isolated: CGImage, templates: [Template], minimumHeight: Int,
-                              threshold: Double, margin: Double) -> Character? {
+                              threshold: Double, margin: Double, closeMatchMargin: Double? = nil) -> Character? {
         guard let cropped = tightInk(in: isolated), cropped.width >= 7, cropped.height >= minimumHeight,
               let observed = feature(cropped) else { return nil }
         var scores: [Character: Double] = [:]
@@ -80,9 +80,9 @@ enum PrintedMathDigit {
             }
         }
         let ranked = scores.sorted { $0.value < $1.value }
-        guard ranked.count >= 2, ranked[0].value <= threshold,
-              ranked[1].value - ranked[0].value >= margin else { return nil }
-        return ranked[0].key
+        guard ranked.count >= 2, let best = ranked.first, best.value <= threshold else { return nil }
+        let requiredMargin = best.value <= 0.10 ? closeMatchMargin ?? margin : margin
+        return ranked[1].value - best.value >= requiredMargin ? best.key : nil
     }
 
     private static func tightInk(in image: CGImage) -> CGImage? {
