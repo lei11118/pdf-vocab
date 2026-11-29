@@ -166,53 +166,41 @@ enum ScannedFormulaReading {
     }
 
     private static func recognizeRadicalLine(_ layout: ScannedRadicalLine) -> Candidate {
-        guard !Task.isCancelled else { return .uncertain }
-        let transcript: String?
-        if case .oneLine(let line) = recognizeSingleLine(in: layout.image, allowsCollinearFragments: true) {
-            if let rebuilt = bindRadicals(in: layout, to: line) { return rebuilt }
-            transcript = line.text
-        } else {
-            transcript = nil
-        }
-        // A line recognizer may split flat mathematical text or insert
-        // punctuation into white space. Read actual separated ink in order.
-        guard let line = recognizePrintedLine(in: layout.image, transcript: transcript),
-              let rebuilt = bindRadicals(in: layout, to: line) else { return .uncertain }
+        guard !Task.isCancelled,
+              case .oneLine(let line) = recognizeSingleLine(in: layout.image, allowsCollinearFragments: true)
+        else { return .uncertain }
+        if let rebuilt = bindRadicals(in: layout, to: line) { return rebuilt }
+        guard let corrected = removingRadicalFringe(from: line, layout: layout),
+              let rebuilt = bindRadicals(in: layout, to: corrected) else { return .uncertain }
         return rebuilt
     }
 
-    static func recognizePrintedLine(in image: CGImage, transcript: String? = nil) -> RecognizedRow? {
+    private static func removingRadicalFringe(from line: RecognizedRow,
+                                                layout: ScannedRadicalLine) -> RecognizedRow? {
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
-        let ink = separatedInkBounds(in: FractionRowImage(image: image, bounds: unit),
+        let ink = separatedInkBounds(in: FractionRowImage(image: layout.image, bounds: unit),
                                      minimumGap: 1, splitRaisedComponents: true)
-        guard (3...64).contains(ink.count) else { return nil }
-        let scripts = Dictionary(uniqueKeysWithValues: zip("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻−", "0123456789+--"))
-        var hints = (transcript ?? "").filter { !$0.isWhitespace }.map { scripts[$0] ?? $0 }
-        // Only allow a single unaccounted-for colon, followed by complete
-        // left-to-right agreement of the remaining OCR and the actual ink.
-        if hints.count == ink.count + 1, hints.filter({ $0 == ":" }).count == 1 {
-            hints.removeAll { $0 == ":" }
-        }
-        let canCorroborate = hints.count == ink.count
-        var usedHint = false
-        var text = ""
-        for (index, box) in ink.enumerated() {
-            guard !Task.isCancelled, let glyphImage = bitmapCrop(image, bounds: box) else { return nil }
-            if let glyph = PrintedMathDigit.lineGlyph(in: glyphImage) {
-                text.append(glyph)
-            } else if canCorroborate, !usedHint,
-                      let glyph = PrintedMathDigit.lineGlyph(in: glyphImage, corroborating: hints[index]) {
-                text.append(glyph)
-                usedHint = true
-            } else {
-                return nil
-            }
-        }
-        guard !usedHint || Array(text) == hints else { return nil }
-        let bounds = ink.reduce(CGRect.null) { $0.union($1) }
-        guard case .oneLine(let line) = alignedSingleLine(text, image: image, observationBounds: bounds),
-              line.glyphs.count == ink.count else { return nil }
-        return line
+        var text = Array(line.text.filter { !$0.isWhitespace })
+        guard ink.count >= 3, text.count == ink.count + 1,
+              let index = text.firstIndex(of: ":"), index > 0, index < ink.count,
+              text.lastIndex(of: ":") == index
+        else { return nil }
+        // Vision can report punctuation in the gap occupied by the erased
+        // hook. Only ignore it if the next real symbol lies beneath that
+        // hook's bar and the preceding real symbol ends before the hook.
+        let previous = ink[index - 1], next = ink[index]
+        let tolerance = 2 / CGFloat(layout.image.width)
+        guard layout.marks.contains(where: { mark in
+            previous.maxX <= mark.hook.minX + tolerance
+                && mark.hook.maxX <= next.minX + tolerance
+                && next.midX > mark.operandBand.minX && next.midX < mark.operandBand.maxX
+                && next.maxY <= mark.operandBand.maxY
+        }) else { return nil }
+        text.remove(at: index)
+        guard case .oneLine(let corrected) = alignedSingleLine(String(text), image: layout.image,
+                                                               observationBounds: line.bounds),
+              corrected.glyphs.count == ink.count else { return nil }
+        return corrected
     }
 
     private static func bindRadicals(in layout: ScannedRadicalLine, to line: RecognizedRow) -> Candidate? {

@@ -514,11 +514,10 @@ final class MathCircleTests: XCTestCase {
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = false
             try? VNImageRequestHandler(cgImage: radicals?.image ?? bitmap).perform([request])
-            let observations = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            let optical = radicals.flatMap {
-                ScannedFormulaReading.recognizePrintedLine(in: $0.image, transcript: observations.joined(separator: " "))?.text
+            let observations = (request.results ?? []).compactMap { result in
+                result.topCandidates(1).first.map { "\($0.string) confidence=\($0.confidence) box=\(result.boundingBox)" }
             }
-            print("OpenStax reader crop: \(bitmap.width)x\(bitmap.height), marks=\(radicals?.marks.count ?? 0), text=\(observations), printed=\(optical ?? "unconfirmed")")
+            print("OpenStax reader crop: \(bitmap.width)x\(bitmap.height), marks=\(radicals?.marks.count ?? 0), text=\(observations)")
         }
         XCTAssertEqual(scanned.status, .parsedOCR, scanned.sourceText)
         XCTAssertEqual(scanned.ast, expected.ast, scanned.sourceText)
