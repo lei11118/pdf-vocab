@@ -26,6 +26,8 @@ enum PrintedMathDigit {
         for: ["STIXGeneral-Italic", "STIXTwoText-Italic", "TimesNewRomanPS-ItalicMT"], characters: letters
     )
     private static let operatorTemplates = templates(for: regularMathFonts, characters: Array("+-−=×÷±"))
+    private static let lineGlyphTemplates = operandTemplates + operatorTemplates
+        + templates(for: regularMathFonts, characters: Array("()[]"))
 
     private static func templates(for fontNames: [String], characters: [Character]) -> [Template] {
         let offsets = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)]
@@ -57,6 +59,10 @@ enum PrintedMathDigit {
 
     static func operand(in image: CGImage) -> Character? {
         match(image, templates: operandTemplates, minimumHeight: 10, threshold: 0.26, margin: 0.10, closeMatchMargin: 0.065)
+    }
+
+    static func lineGlyph(in image: CGImage) -> Character? {
+        match(image, templates: lineGlyphTemplates, minimumHeight: 2, threshold: 0.25, margin: 0.10, closeMatchMargin: 0.065)
     }
 
     static func mathOperator(in image: CGImage) -> Character? {

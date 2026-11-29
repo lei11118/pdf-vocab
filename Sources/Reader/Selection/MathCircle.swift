@@ -166,9 +166,38 @@ enum ScannedFormulaReading {
     }
 
     private static func recognizeRadicalLine(_ layout: ScannedRadicalLine) -> Candidate {
-        guard !Task.isCancelled, case .oneLine(let line) = recognizeSingleLine(in: layout.image, allowsCollinearFragments: true),
-              !line.glyphs.isEmpty else { return .uncertain }
+        guard !Task.isCancelled else { return .uncertain }
+        if case .oneLine(let line) = recognizeSingleLine(in: layout.image, allowsCollinearFragments: true),
+           let rebuilt = bindRadicals(in: layout, to: line) {
+            return rebuilt
+        }
+        // A line recognizer may split flat mathematical text or insert
+        // punctuation into white space. Read actual separated ink in order.
+        guard let line = recognizePrintedLine(in: layout.image),
+              let rebuilt = bindRadicals(in: layout, to: line) else { return .uncertain }
+        return rebuilt
+    }
+
+    static func recognizePrintedLine(in image: CGImage) -> RecognizedRow? {
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let ink = separatedInkBounds(in: FractionRowImage(image: image, bounds: unit),
+                                     minimumGap: 1, splitRaisedComponents: true)
+        guard (3...64).contains(ink.count) else { return nil }
+        var text = ""
+        for box in ink {
+            guard !Task.isCancelled, let glyphImage = bitmapCrop(image, bounds: box),
+                  let glyph = PrintedMathDigit.lineGlyph(in: glyphImage) else { return nil }
+            text.append(glyph)
+        }
+        let bounds = ink.reduce(CGRect.null) { $0.union($1) }
+        guard case .oneLine(let line) = alignedSingleLine(text, image: image, observationBounds: bounds),
+              line.glyphs.count == ink.count else { return nil }
+        return line
+    }
+
+    private static func bindRadicals(in layout: ScannedRadicalLine, to line: RecognizedRow) -> Candidate? {
         let glyphs = line.glyphs
+        guard !glyphs.isEmpty else { return nil }
         var scopes: [Int: ClosedRange<Int>] = [:]
         var claimed = Set<Int>()
         for mark in layout.marks {
@@ -186,9 +215,9 @@ enum ScannedFormulaReading {
                           && box.maxY <= band.maxY && box.minY >= band.minY - band.height * 0.17
                   }),
                   band.maxX - glyphs[last].bounds.maxX <= allowanceX * 4
-            else { return .uncertain }
+            else { return nil }
             let operand = indices.map { glyphs[$0].text }.joined()
-            guard NativeFractionReadingSelection.safeParserText(operand) != nil else { return .uncertain }
+            guard NativeFractionReadingSelection.safeParserText(operand) != nil else { return nil }
             scopes[first] = first...last
             claimed.formUnion(indices)
         }
@@ -201,7 +230,7 @@ enum ScannedFormulaReading {
             }
         }
         guard let latex = NativeFractionReadingSelection.safeParserText(surface, includesRootScopeMarkers: true),
-              MathReadingService.resolve(latex)?.status == .parsedText else { return .uncertain }
+              MathReadingService.resolve(latex)?.status == .parsedText else { return nil }
         let rootSigns = layout.marks.map { RecognizedRow.Glyph(text: "√", bounds: $0.hook) }
         let bounds = rootSigns.reduce(line.bounds) { $0.union($1.bounds) }
         return .oneLine(.init(text: surface, bounds: bounds, glyphs: glyphs + rootSigns,
