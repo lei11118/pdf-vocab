@@ -868,6 +868,16 @@ final class MathCircleTests: XCTestCase {
     }
 
     @MainActor
+    func testOriginalOpenStaxCirclesAllRadicalsWhenTheExerciseLabelIsInside() throws {
+        let expected = try XCTUnwrap(MathReadingService.resolve(
+            #"f(\sqrt{2})=3(\sqrt{2})^{2}+2\sqrt{2}-1=6+2\sqrt{2}-1=5+2\sqrt{2}"#
+        )?.latex)
+        try verifyOriginalCircle(pageIndex: 18,
+                                 bounds: CGRect(x: 103, y: 300, width: 231, height: 20),
+                                 expected: expected, attachmentName: "OpenStax-original-five-radicals-with-label")
+    }
+
+    @MainActor
     func testOriginalOpenStaxFifthPowerDoesNotFlattenToAnOrdinaryDigit() throws {
         let expected = try XCTUnwrap(MathReadingService.resolve(#"f(x)=2x^{5}-4x+5"#)?.latex)
         try verifyOriginalCircle(pageIndex: 34,

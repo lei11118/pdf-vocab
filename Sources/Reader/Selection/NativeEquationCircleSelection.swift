@@ -116,8 +116,13 @@ struct NativeEquationCircleSelection {
         return Self(whole: FormulaCircleDetail(region: region, result: original), fractions: parts, inlineGlyphs: equationGlyphs)
     }
 
-    static func buildVectorRadicals(glyphs: [PDFTextLayout.Glyph],
+    static func buildVectorRadicals(glyphs source: [PDFTextLayout.Glyph],
                                     marks: [PDFTextLayout.RadicalMark]) -> Self? {
+        var glyphs = source.sorted { $0.rect.midX < $1.rect.midX }
+        if glyphs.count >= 5, glyphs[1].text == ".", glyphs.contains(where: { $0.text == "=" }),
+           hasLeadingProblemLabel(glyphs[0].text, label: glyphs[0].rect, period: glyphs[1].rect, next: glyphs[2].rect) {
+            glyphs.removeFirst(2)
+        }
         guard !marks.isEmpty, !glyphs.isEmpty, glyphs.count <= 64,
               let baseline = glyphs.first(where: { $0.text == "=" })
                 ?? glyphs.max(by: { $0.rect.height < $1.rect.height }),
@@ -164,6 +169,16 @@ struct NativeEquationCircleSelection {
         }
         return Self(whole: FormulaCircleDetail(region: region, result: original),
                     fractions: [], inlineGlyphs: glyphs + radicalGlyphs)
+    }
+
+    /// A printed exercise marker is followed by separation from the math.
+    /// The distance checks also exclude decimal points and punctuation inside an expression.
+    static func hasLeadingProblemLabel(_ text: String, label: CGRect, period: CGRect, next: CGRect) -> Bool {
+        guard text.count == 1, let character = text.first,
+              "abcdefghijklmnopqrstuvwxyz123456789".contains(character),
+              label.height > 0, period.height <= label.height * 1.3 else { return false }
+        return period.minX - label.maxX <= label.height * 0.35
+            && next.minX - period.maxX >= label.height * 0.60
     }
 
     private static func inlineBaseline(in glyphs: [PDFTextLayout.Glyph]) -> PDFTextLayout.Glyph? {
