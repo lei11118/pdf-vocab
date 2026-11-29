@@ -3,13 +3,12 @@ import GRDB
 
 /// 应用数据库(GRDB)。位置:Application Support/readword.sqlite
 final class AppDatabase: @unchecked Sendable {
-    static let shared: AppDatabase? = try? AppDatabase()
+    static let shared: AppDatabase? = try? AppDatabase(url: databaseURL())
 
-    private(set) var dbQueue: DatabaseQueue
+    let dbQueue: DatabaseQueue
 
-    private init() throws {
-        let dbURL = try Self.databaseURL()
-        dbQueue = try DatabaseQueue(path: dbURL.path)
+    init(url: URL) throws {
+        dbQueue = try DatabaseQueue(path: url.path)
         try Self.migrator.migrate(dbQueue)
     }
 
@@ -28,20 +27,47 @@ final class AppDatabase: @unchecked Sendable {
         }
     }
 
-    /// 用快照热替换当前数据库(v0.12.0,P2 数据恢复):关旧队列 → 换文件 → 新队列 → 迁移。
-    /// 各 Store 持有 AppDatabase 引用,替换后自动使用新队列。
+    /// Validate and migrate an isolated copy before touching the live queue.
     func replaceDatabase(withFileAt source: URL) throws {
         let fm = FileManager.default
-        let dbURL = try Self.databaseURL()
-        try dbQueue.close()
-        for suffix in ["", "-wal", "-shm"] {
-            try? fm.removeItem(at: URL(fileURLWithPath: dbURL.path + suffix))
+        let stage = fm.temporaryDirectory.appendingPathComponent("restore-db-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: stage) }
+        let candidateURL = stage.appendingPathComponent("snapshot.sqlite")
+        try fm.copyItem(at: source, to: candidateURL)
+        let candidate = try DatabaseQueue(path: candidateURL.path)
+        let migrator = Self.migrator
+        try candidate.read { db in
+            let identifiers = try migrator.appliedIdentifiers(db)
+            guard !identifiers.isEmpty,
+                  identifiers == Set(migrator.migrations.prefix(identifiers.count)),
+                  try String.fetchAll(db, sql: "PRAGMA integrity_check") == ["ok"]
+            else { throw RestoreError.unsupportedSnapshot }
         }
-        try fm.copyItem(at: source, to: dbURL)
-        let queue = try DatabaseQueue(path: dbURL.path)
-        try Self.migrator.migrate(queue)
-        dbQueue = queue
-        DiagLog.log("backup: database replaced")
+        try migrator.migrate(candidate)
+        try candidate.read { db in
+            // An applied-migration list alone cannot prove the document table is present.
+            _ = try DocumentRecord.fetchCount(db)
+            guard try Row.fetchOne(db, sql: "PRAGMA foreign_key_check") == nil else {
+                throw RestoreError.invalidReferences
+            }
+        }
+        // GRDB serializes the destination write. SQLite replaces its contents
+        // inside the backup transaction and rolls back incomplete steps.
+        try candidate.backup(to: dbQueue)
+        DiagLog.log("backup: database restored")
+    }
+
+    private enum RestoreError: LocalizedError {
+        case unsupportedSnapshot
+        case invalidReferences
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedSnapshot: return "备份数据库损坏或与当前版本不兼容。"
+            case .invalidReferences: return "备份数据库中的关联记录不完整。"
+            }
+        }
     }
 
     private static var migrator: DatabaseMigrator {
