@@ -204,6 +204,42 @@ final class ContextualTranslationDriverTests: XCTestCase {
         assertContextualNoResultRendered(in: host.view, testCase: self)
     }
 
+    func testRemovingMountedHoverCancelsItsInstalledTranslation() async throws {
+        let entered = expectation(description: "Hover starts installed translation")
+        let cancelled = expectation(description: "Removing the hover cancels translation")
+        let gate = DriverTranslationGate()
+        let driver = ContextualTranslationDriver(availabilityProvider: { .installed }, translator: { _ in
+            await withTaskCancellationHandler {
+                entered.fulfill()
+                return await gate.wait()
+            } onCancel: {
+                cancelled.fulfill()
+            }
+        })
+        let identity = try makeIdentity(selected: "read")
+        let host = UIHostingController(rootView: AnyView(ContextualTranslationTaskView(
+            selection: identity.selection, isEnabled: true, presentation: .hover, driver: driver
+        )))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+
+        await fulfillment(of: [entered], timeout: 5)
+        XCTAssertEqual(driver.state, .translating)
+        host.rootView = AnyView(Color.clear)
+        await fulfillment(of: [cancelled], timeout: 5)
+        await gate.resume(ContextualTranslationCandidate(sourcePhrase: "read", translatedPhrase: "过期结果"))
+        XCTAssertEqual(driver.state, .disabled)
+    }
+
     func testMountedCachedNoAlignmentShowsHoverNoneWithoutAvailabilityCheck() async throws {
         let cacheChecked = expectation(description: "The mounted hover checks the exact cached selection")
         let driver = ContextualTranslationDriver(availabilityProvider: {
