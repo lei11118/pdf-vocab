@@ -399,15 +399,27 @@ enum ScannedFormulaReading {
             return visibleInkHeight(image) > 0 ? .uncertain : nil
         }
         let reference = first.boundingBox
+        let glyphBounds = lines.count > 1 ? separatedInkBounds(
+            in: FractionRowImage(image: image, bounds: CGRect(x: 0, y: 0, width: 1, height: 1)),
+            minimumGap: 1
+        ) : []
         var text: [String] = []
         var bounds = CGRect.null
         for line in lines {
             let piece = line.boundingBox
-            let common = reference.intersection(piece.insetBy(dx: -1, dy: 0))
-            guard !common.isNull, common.height >= min(reference.height, piece.height) * 0.78,
-                  bounds.isNull || piece.minX >= bounds.maxX - 0.004,
+            let verticalOverlap = min(reference.maxY, piece.maxY) - max(reference.minY, piece.minY)
+            guard verticalOverlap >= min(reference.height, piece.height) * 0.78,
                   let best = line.topCandidates(1).first, best.confidence >= 0.5
             else { return .uncertain }
+            if !bounds.isNull, piece.minX < bounds.maxX {
+                let overlap = bounds.maxX - piece.minX
+                let seam = (bounds.maxX + piece.minX) / 2
+                // Vision can pad adjacent fragments into the same gap.
+                // Reject meaningful overlap and seams that cut through ink.
+                guard overlap <= min(0.024, piece.width * 0.08), !glyphBounds.isEmpty,
+                      !glyphBounds.contains(where: { ($0.minX...$0.maxX).contains(seam) })
+                else { return .uncertain }
+            }
             let trimmed = best.string.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return .uncertain }
             text.append(trimmed)
