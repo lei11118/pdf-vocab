@@ -211,7 +211,7 @@ enum ScannedFormulaReading {
 
     /// The overbar determines where the root operand ends. A visible hook to
     /// the left and background separation below the bar are required.
-    private static func radicalBands(in row: FractionRowImage)
+    static func radicalBands(in row: FractionRowImage)
         -> (hook: CGRect, operand: FractionRowImage, suffix: FractionRowImage?)? {
         let width = row.image.width, height = row.image.height
         guard width >= 30, height >= 20,
@@ -236,23 +236,26 @@ enum ScannedFormulaReading {
             while below < height && bytes[below * stride + center] < 150 { below += 1 }
             guard below - top <= max(4, height / 7) else { return nil }
 
-            let hookWidth = bar.lowerBound + 2
-            var hookInk = (0..<(hookWidth * height)).map { index in
-                bytes[(index / hookWidth) * stride + index % hookWidth] < 150
+            var radicalInk = (0..<(width * height)).map { index in
+                bytes[(index / width) * stride + index % width] < 150
             }
-            let seed = top * hookWidth + bar.lowerBound
+            let seed = top * width + bar.lowerBound
             var pending = [seed]
-            hookInk[seed] = false
+            radicalInk[seed] = false
             var hookBottom = top, hookLeft = bar.lowerBound
             while let next = pending.popLast() {
-                let x = next % hookWidth, y = next / hookWidth
-                hookLeft = min(hookLeft, x)
-                hookBottom = max(hookBottom, y)
+                let x = next % width, y = next / width
+                if x > end + 1 || (x > bar.lowerBound + 2 && y > below + max(3, height / 14)) { return nil }
+                bytes[y * stride + x] = 255
+                if x <= bar.lowerBound + 2 {
+                    hookLeft = min(hookLeft, x)
+                    hookBottom = max(hookBottom, y)
+                }
                 for neighborY in max(0, y - 1)...min(height - 1, y + 1) {
-                    for neighborX in max(0, x - 1)...min(hookWidth - 1, x + 1) {
-                        let index = neighborY * hookWidth + neighborX
-                        if hookInk[index] {
-                            hookInk[index] = false
+                    for neighborX in max(0, x - 1)...min(width - 1, x + 1) {
+                        let index = neighborY * width + neighborX
+                        if radicalInk[index] {
+                            radicalInk[index] = false
                             pending.append(index)
                         }
                     }
@@ -271,8 +274,7 @@ enum ScannedFormulaReading {
                 guard left <= right, upper <= lower else { return nil }
                 return CGRect(x: left, y: upper, width: right - left + 1, height: lower - upper + 1)
             }
-            let operandLeft = bar.lowerBound + 1
-            guard let operand = inkBox(xRange: operandLeft..<end, firstY: below), operand.height >= 8,
+            guard let operand = inkBox(xRange: 0..<end, firstY: below), operand.height >= 8,
                   let bitmap = context.makeImage(), let operandImage = bitmap.cropping(to: operand) else { return nil }
             func pageBounds(_ box: CGRect) -> CGRect {
                 CGRect(x: row.bounds.minX + box.minX / CGFloat(width) * row.bounds.width,

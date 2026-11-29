@@ -2,6 +2,7 @@ import PDFKit
 import SwiftUI
 import UIKit
 import XCTest
+import Vision
 @testable import PdfVocab
 
 final class ReadingPhraseGrouperTests: XCTestCase {
@@ -190,7 +191,30 @@ final class MathCircleTests: XCTestCase {
         attachment.name = "OpenStax-scanned-radical-in-fraction"
         attachment.lifetime = .keepAlways
         add(attachment)
-        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: XCTUnwrap(image.cgImage)))
+        let bitmap = try XCTUnwrap(image.cgImage)
+        let rows = try XCTUnwrap(ScannedFormulaReading.stackedFractionRows(in: bitmap))
+        let radical = try XCTUnwrap(ScannedFormulaReading.radicalBands(in: rows.numerator))
+        for (name, part) in [("operand", radical.operand), ("tail", try XCTUnwrap(radical.suffix)), ("denominator", rows.denominator)] {
+            let margin = max(6, part.image.height / 4)
+            let size = CGSize(width: part.image.width + 2 * margin, height: part.image.height + 2 * margin)
+            let padding = UIGraphicsImageRendererFormat()
+            padding.scale = 1
+            let isolated = UIGraphicsImageRenderer(size: size, format: padding).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                UIImage(cgImage: part.image).draw(at: CGPoint(x: margin, y: margin))
+            }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            request.recognitionLanguages = ["en-US"]
+            try VNImageRequestHandler(cgImage: XCTUnwrap(isolated.cgImage)).perform([request])
+            let observed = (request.results ?? []).compactMap { result in
+                result.topCandidates(1).first.map { "\($0.string) (\($0.confidence), width=\(result.boundingBox.width))" }
+            }
+            print("OpenStax radical \(name), ink \(part.image.width)x\(part.image.height): \(observed)")
+        }
+        let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: bitmap))
         let result = ScannedFormulaReading.readingResult(for: candidate)
         XCTAssertEqual(result.status, .parsedOCR)
         XCTAssertEqual(result.latex?.filter { !$0.isWhitespace }, #"\frac{\sqrt{x+2}-1}{x+1}"#, result.sourceText)
