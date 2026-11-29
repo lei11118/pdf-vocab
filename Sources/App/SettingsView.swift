@@ -124,19 +124,19 @@ struct SettingsView: View {
                     Button {
                         exportBackup()
                     } label: {
-                        Label(backupState == .exporting ? "正在导出…" : "导出全部数据(备份 zip)", systemImage: "square.and.arrow.up")
+                        Label(backupState == .exporting ? "正在导出…" : "导出数据库备份", systemImage: "square.and.arrow.up")
                     }
                     .disabled(backupState != .idle)
                     Button {
                         showRestorePicker = true
                     } label: {
-                        Label(backupState == .importing ? "正在恢复…" : "从备份恢复(覆盖当前数据)", systemImage: "arrow.counterclockwise")
+                        Label(backupState == .importing ? "正在恢复…" : "从备份恢复数据库", systemImage: "arrow.counterclockwise")
                     }
                     .disabled(backupState != .idle)
                 } header: {
                     Text("数据(仅存本机)")
                 } footer: {
-                    Text("⚠️ 所有数据只保存在本机——删除 App 会全部丢失。请定期「导出全部数据」并通过「文件」App 保存到别处;重装或换机后可在同一入口恢复(会覆盖当前数据)。")
+                    Text("备份包含本机数据库和知识图谱图片。请另行保留 PDF 文件、导入的词典和设置。")
                 }
                 dictionarySection
             }
@@ -157,7 +157,7 @@ struct SettingsView: View {
                     showConfirmRestore = true
                 }
             }
-            .confirmationDialog("恢复将覆盖当前全部数据(生词本 / 高亮 / 手写 / 书签),确定?", isPresented: $showConfirmRestore, titleVisibility: .visible) {
+            .confirmationDialog("用备份替换当前数据库中的资料记录、生词本、高亮、笔迹、书签和知识图谱？", isPresented: $showConfirmRestore, titleVisibility: .visible) {
                 Button("恢复", role: .destructive) {
                     if let url = pendingRestoreURL {
                         restore(from: url)
