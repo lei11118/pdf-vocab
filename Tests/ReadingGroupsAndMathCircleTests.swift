@@ -194,9 +194,33 @@ final class MathCircleTests: XCTestCase {
         let result = ScannedFormulaReading.readingResult(for: candidate)
         XCTAssertEqual(result.status, .parsedOCR)
         XCTAssertEqual(result.latex?.filter { !$0.isWhitespace }, #"\frac{\sqrt{x+2}-1}{x+1}"#, result.sourceText)
-        guard case .fraction(let numerator, _) = candidate else { return XCTFail("Expected a fraction") }
+        guard case .fraction(let numerator, let denominator) = candidate else { return XCTFail("Expected a fraction") }
         XCTAssertEqual(numerator.glyphs.first?.text, "√")
         try await attachScannedFormulaCard(result, source: image, name: "OpenStax-scanned-radical-formula-card")
+
+        let originalDigit = try XCTUnwrap(denominator.glyphs.last).bounds
+        let angle = CGFloat.pi / 90
+        let tiltedSize = CGSize(width: image.size.width + 4, height: image.size.height + 4)
+        let tilted = UIGraphicsImageRenderer(size: tiltedSize, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: tiltedSize))
+            context.cgContext.translateBy(x: tiltedSize.width / 2, y: tiltedSize.height / 2)
+            context.cgContext.rotate(by: angle)
+            image.draw(at: CGPoint(x: -image.size.width / 2, y: -image.size.height / 2))
+        }
+        let tiltedCandidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: XCTUnwrap(tilted.cgImage)))
+        XCTAssertEqual(ScannedFormulaReading.readingResult(for: tiltedCandidate).latex, result.latex)
+        guard case .fraction(let tiltedNumerator, let tiltedDenominator) = tiltedCandidate else {
+            return XCTFail("Expected the same fraction after correcting a two-degree photo tilt")
+        }
+        let relative = CGPoint(x: (originalDigit.midX - 0.5) * image.size.width,
+                               y: (0.5 - originalDigit.midY) * image.size.height)
+            .applying(CGAffineTransform(rotationAngle: angle))
+        let hit = CGPoint(x: 0.5 + relative.x / tiltedSize.width, y: 0.5 - relative.y / tiltedSize.height)
+        let detail = ReaderCoordinator.scannedFractionDetail(at: hit, crop: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                                            rows: [tiltedNumerator, tiltedDenominator])
+        XCTAssertTrue(detail?.isGlyph == true)
+        XCTAssertEqual(detail?.readingResult?.sourceText, "1")
     }
 
     @MainActor

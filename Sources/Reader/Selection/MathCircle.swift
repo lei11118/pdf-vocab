@@ -128,6 +128,12 @@ enum ScannedFormulaReading {
             return reconstructedLatex ?? ScannedFormulaReading.fractionRowLatex(text)
         }
 
+        func applying(_ transform: CGAffineTransform) -> RecognizedRow {
+            RecognizedRow(text: text, bounds: bounds.applying(transform), glyphs: glyphs.map {
+                Glyph(text: $0.text, bounds: $0.bounds.applying(transform))
+            }, nestedRows: nestedRows.map { $0.applying(transform) }, reconstructedLatex: reconstructedLatex)
+        }
+
         struct Glyph: Sendable {
             let text: String
             let bounds: CGRect
@@ -142,16 +148,28 @@ enum ScannedFormulaReading {
 
     static func recognize(in image: CGImage) -> Candidate? {
         guard !Task.isCancelled else { return nil }
-        if let rows = stackedFractionRows(in: image) {
-            guard !Task.isCancelled,
-                  let numerator = recognizeFractionPart(rows.numerator, original: image, remainingDepth: 1),
-                  !Task.isCancelled,
-                  let denominator = recognizeFractionPart(rows.denominator, original: image, remainingDepth: 1)
-            else { return .uncertain }
-            return .fraction(numerator: numerator, denominator: denominator)
+        if let fraction = recognizeStackedFraction(in: image) { return fraction }
+        if let corrected = ScannedFractionDeskew.correct(image) {
+            switch recognizeStackedFraction(in: corrected.image) {
+            case .fraction(let numerator, let denominator):
+                return .fraction(numerator: numerator.applying(corrected.inverseGeometry),
+                                 denominator: denominator.applying(corrected.inverseGeometry))
+            default:
+                return .uncertain
+            }
         }
         guard !Task.isCancelled else { return nil }
         return recognizeSingleLine(in: image)
+    }
+
+    private static func recognizeStackedFraction(in image: CGImage) -> Candidate? {
+        guard let rows = stackedFractionRows(in: image) else { return nil }
+        guard !Task.isCancelled,
+              let numerator = recognizeFractionPart(rows.numerator, original: image, remainingDepth: 1),
+              !Task.isCancelled,
+              let denominator = recognizeFractionPart(rows.denominator, original: image, remainingDepth: 1)
+        else { return .uncertain }
+        return .fraction(numerator: numerator, denominator: denominator)
     }
 
     private static func recognizeFractionPart(_ part: FractionRowImage, original: CGImage,
