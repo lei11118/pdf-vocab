@@ -740,7 +740,7 @@ struct ReaderView: View {
                     }
                     readingModeSegment(
                         title: "圈识公式",
-                        systemImage: "lasso",
+                        systemImage: "function",
                         active: formulaCircleActive
                     ) { setFormulaCircle(!formulaCircleActive) }
                     .accessibilityIdentifier("reader.formula-circle-tool")

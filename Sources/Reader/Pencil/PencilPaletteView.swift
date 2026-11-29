@@ -135,7 +135,7 @@ struct PencilPaletteView: View {
             divider
 
             if let onCircleFormula {
-                compactIcon("lasso", label: "圈识公式", action: onCircleFormula)
+                compactIcon("function", label: "圈识公式", action: onCircleFormula)
                     .accessibilityIdentifier("reader.formula-circle-tool")
             }
 
