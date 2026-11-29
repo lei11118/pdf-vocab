@@ -72,7 +72,18 @@ struct ScannedRadicalLine {
                                                    height: hookBottom - bandTop))
                 ))
                 guard marks.count <= 12 else { return nil }
-                for pixel in points { bytes[(pixel / width) * stride + pixel % width] = 255 }
+                for pixel in points {
+                    let x = pixel % width, y = pixel / width
+                    bytes[y * stride + x] = 255
+                    // Remove the light fringe of this component. Leave dark
+                    // pixels belonging to nearby operands untouched.
+                    for row in max(0, y - 1)...min(height - 1, y + 1) {
+                        for column in max(0, x - 1)...min(width - 1, x + 1) {
+                            let offset = row * stride + column
+                            if bytes[offset] >= 185 { bytes[offset] = 255 }
+                        }
+                    }
+                }
             }
             guard !marks.isEmpty, let image = context.makeImage() else { return nil }
             return Self(image: image, marks: marks.sorted { $0.hook.minX < $1.hook.minX })

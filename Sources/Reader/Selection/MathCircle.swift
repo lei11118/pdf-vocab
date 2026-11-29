@@ -166,7 +166,7 @@ enum ScannedFormulaReading {
     }
 
     private static func recognizeRadicalLine(_ layout: ScannedRadicalLine) -> Candidate {
-        guard !Task.isCancelled, case .oneLine(let line) = recognizeSingleLine(in: layout.image),
+        guard !Task.isCancelled, case .oneLine(let line) = recognizeSingleLine(in: layout.image, allowsCollinearFragments: true),
               !line.glyphs.isEmpty else { return .uncertain }
         let glyphs = line.glyphs
         var scopes: [Int: ClosedRange<Int>] = [:]
@@ -347,7 +347,7 @@ enum ScannedFormulaReading {
         return "\\frac{\(top)}{\(bottom)}"
     }
 
-    private static func recognizeSingleLine(in image: CGImage) -> Candidate? {
+    private static func recognizeSingleLine(in image: CGImage, allowsCollinearFragments: Bool = false) -> Candidate? {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
@@ -357,18 +357,31 @@ enum ScannedFormulaReading {
         } catch {
             return .uncertain
         }
-        let lines = request.results ?? []
-        guard lines.count == 1, let line = lines.first, let best = line.topCandidates(1).first,
-              best.confidence >= 0.5 else { return visibleInkHeight(image) > 0 ? .uncertain : nil }
-        // Vision can return just the easier middle row of a stacked formula.
-        // Require the observation to account for the vertical ink extent.
+        let lines = (request.results ?? []).sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+        guard let first = lines.first, lines.count == 1 || (allowsCollinearFragments && lines.count <= 6) else {
+            return visibleInkHeight(image) > 0 ? .uncertain : nil
+        }
+        let reference = first.boundingBox
+        var text: [String] = []
+        var bounds = CGRect.null
+        for line in lines {
+            let piece = line.boundingBox
+            let common = reference.intersection(piece.insetBy(dx: -1, dy: 0))
+            guard !common.isNull, common.height >= min(reference.height, piece.height) * 0.78,
+                  bounds.isNull || piece.minX >= bounds.maxX - 0.004,
+                  let best = line.topCandidates(1).first, best.confidence >= 0.5
+            else { return .uncertain }
+            let trimmed = best.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return .uncertain }
+            text.append(trimmed)
+            bounds = bounds.union(piece)
+        }
+        // A stacked equation can produce an OCR observation of only its
+        // middle row. Do not accept partial coverage.
         let inkHeight = visibleInkHeight(image)
         guard inkHeight > 0 else { return nil }
-        guard inkHeight <= max(1.45 * line.boundingBox.height, line.boundingBox.height + 0.12)
-        else { return .uncertain }
-        let text = best.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return .uncertain }
-        return alignedSingleLine(text, image: image, observationBounds: line.boundingBox)
+        guard inkHeight <= max(1.45 * bounds.height, bounds.height + 0.12) else { return .uncertain }
+        return alignedSingleLine(text.joined(separator: " "), image: image, observationBounds: bounds)
     }
 
     static func alignedSingleLine(_ recognizedText: String, image: CGImage, observationBounds: CGRect) -> Candidate {
