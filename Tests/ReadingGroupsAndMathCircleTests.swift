@@ -447,7 +447,7 @@ final class MathCircleTests: XCTestCase {
         let candidate = try XCTUnwrap(ScannedFormulaReading.recognize(in: bitmap))
         let result = ScannedFormulaReading.readingResult(for: candidate)
         let expected = try XCTUnwrap(MathReadingService.resolve(
-            #"f(sqrt{2})=3(sqrt{2})^{2}+2sqrt{2}-1=6+2sqrt{2}-1=5+2sqrt{2}"#
+            #"f(\sqrt{2})=3(\sqrt{2})^{2}+2\sqrt{2}-1=6+2\sqrt{2}-1=5+2\sqrt{2}"#
         ))
         XCTAssertEqual(result.status, .parsedOCR, result.sourceText)
         XCTAssertEqual(result.ast, expected.ast, result.sourceText)
