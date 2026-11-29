@@ -462,6 +462,57 @@ final class MathCircleTests: XCTestCase {
         let exponent = try XCTUnwrap(line.glyphs.first(where: { $0.text == "²" }))
         XCTAssertTrue(exponent.bounds.midY > layout.marks[1].hook.midY)
         try await attachScannedFormulaCard(result, source: image, name: "OpenStax-five-radicals-recognized-card")
+        try await verifyRasterizedEquationThroughReader(image, cropSize: crop.size, expected: expected,
+                                                        detail: layout.marks[0].hook)
+    }
+
+    @MainActor
+    private func verifyRasterizedEquationThroughReader(_ image: UIImage, cropSize: CGSize,
+                                                       expected: MathReadingResult, detail: CGRect) async throws {
+        let size = CGSize(width: 340, height: 300)
+        let origin = CGPoint(x: 55, y: 134)
+        let data = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { context in
+            context.beginPage()
+            image.draw(in: CGRect(origin: origin, size: cropSize))
+        }
+        let document = try XCTUnwrap(PDFDocument(data: data))
+        let page = try XCTUnwrap(document.page(at: 0))
+        XCTAssertTrue(PDFTextLayout.scan(on: page).glyphs.isEmpty)
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 620, height: 600))
+        view.displayMode = .singlePage
+        view.document = document
+        view.scaleFactor = 1.45
+        view.layoutDocumentView()
+        view.go(to: page)
+        let imageBox = CGRect(x: origin.x, y: size.height - origin.y - cropSize.height,
+                              width: cropSize.width, height: cropSize.height)
+        let circle = imageBox.insetBy(dx: -3, dy: -2)
+        let outline = [CGPoint(x: circle.minX + 2, y: circle.minY), CGPoint(x: circle.midX, y: circle.minY),
+                       CGPoint(x: circle.maxX - 2, y: circle.minY), CGPoint(x: circle.maxX, y: circle.midY),
+                       CGPoint(x: circle.maxX - 2, y: circle.maxY), CGPoint(x: circle.midX, y: circle.maxY),
+                       CGPoint(x: circle.minX + 2, y: circle.maxY), CGPoint(x: circle.minX, y: circle.midY)]
+        var info: SelectionInfo?
+        let received = expectation(description: "A circle on the image-only PDF returns the complete scanned line")
+        let coordinator = ReaderCoordinator(onPageChanged: { _ in }, onSelectionInfo: { current in
+            guard let current else { return }
+            if info == nil { received.fulfill() }
+            info = current
+        })
+        coordinator.pdfView = view
+        coordinator.setFormulaCircleActive(true)
+        coordinator.completeFormulaCircle((outline + [outline[0]]).map { view.convert($0, from: page) })
+        await fulfillment(of: [received], timeout: 15)
+        let scanned = try XCTUnwrap(info?.mathReadingResult)
+        XCTAssertEqual(scanned.status, .parsedOCR, scanned.sourceText)
+        XCTAssertEqual(scanned.ast, expected.ast, scanned.sourceText)
+        let hook = CGPoint(x: imageBox.minX + detail.midX * cropSize.width,
+                           y: imageBox.minY + detail.midY * cropSize.height)
+        coordinator.perform(NSSelectorFromString("handleTap:"), with: FormulaDetailTap(point: view.convert(hook, from: page)))
+        XCTAssertEqual(info?.mathReadingResult?.sourceText, "√")
+        XCTAssertTrue(coordinator.canSelectWholeFormula)
+        coordinator.selectWholeFormula()
+        XCTAssertEqual(info?.mathReadingResult?.latex, expected.latex)
+        coordinator.dismissSelection()
     }
 
     @MainActor
