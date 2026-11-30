@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import UniformTypeIdentifiers
 #if DEBUG
 import UIKit
 #endif
@@ -19,6 +20,7 @@ struct LibraryView: View {
     @State private var pendingFolderDelete: WorkspaceFolder?
     @State private var documents: [DocumentRecord] = []
     @State private var showImporter = false
+    @State private var targetingPDFDrop = false
     @State private var originalDocument: DocumentRecord?
     @State private var importingLabel: String?
     @State private var errorMessage: String?
@@ -60,6 +62,12 @@ struct LibraryView: View {
                             .frame(maxWidth: .infinity)
                         }
                         .scrollIndicators(.hidden)
+                        .overlay {
+                            if targetingPDFDrop, importingLabel == nil {
+                                pdfDropIndicator
+                            }
+                        }
+                        .onDrop(of: [UTType.pdf], isTargeted: $targetingPDFDrop, perform: importDroppedPDFs)
                     }
                     .onAppear { viewportWidth = geometry.size.width }
                     .onChange(of: geometry.size.width) { _, width in viewportWidth = width }
@@ -115,7 +123,9 @@ struct LibraryView: View {
                 PDFDocumentPicker(
                     onPick: { urls in
                         showImporter = false
-                        importURLs(urls)
+                        guard !urls.isEmpty else { return }
+                        importFiles(PDFImportDelivery.pickedCopies(urls),
+                                    label: urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) 个文件")
                     },
                     onCancel: {
                         showImporter = false
@@ -598,23 +608,37 @@ struct LibraryView: View {
         reload()
     }
 
-    private func importURLs(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+    private func importDroppedPDFs(_ providers: [NSItemProvider]) -> Bool {
+        guard importingLabel == nil, !showImporter else { return false }
+        let pdfs = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) }
+        guard !pdfs.isEmpty else { return false }
+        importFiles(PDFImportDelivery.droppedPDFs(pdfs), label: "\(pdfs.count) 个拖入的 PDF")
+        return true
+    }
+
+    private func importFiles(_ deliveries: AsyncStream<PDFImportDelivery>, label: String) {
         let store = self.store
-        importingLabel = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) 个文件"
+        let destination = selectedFolder
+        importingLabel = label
 
         Task { @MainActor in
             var failures: [String] = []
-            for url in urls {
+            for delivery in deliveries {
+                defer {
+                    if let cleanupURL = delivery.cleanupURL {
+                        try? FileManager.default.removeItem(at: cleanupURL)
+                    }
+                }
                 do {
+                    let url = try delivery.file.get()
                     let imported = try await Task.detached(priority: .userInitiated) {
                         try store.importFile(from: url)
                     }.value
-                    if let selectedFolder { try WorkspaceStore(db: store.db).move(docSha: imported.sha256, to: selectedFolder) }
-                    // 清理选择器交付的临时副本(tmp)
-                    try? FileManager.default.removeItem(at: url)
+                    if let destination {
+                        try WorkspaceStore(db: store.db).move(docSha: imported.sha256, to: destination)
+                    }
                 } catch {
-                    failures.append("\(url.lastPathComponent):\(error.localizedDescription)")
+                    failures.append("\(delivery.name) · \(error.localizedDescription)")
                 }
             }
             if !failures.isEmpty {
@@ -623,6 +647,22 @@ struct LibraryView: View {
             importingLabel = nil
             reload()
         }
+    }
+
+    private var pdfDropIndicator: some View {
+        let folderName = folders.first { $0.id == selectedFolder }?.name
+        return ZStack {
+            RoundedRectangle(cornerRadius: DS.Radius.comfy)
+                .strokeBorder(DS.accent, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                .background(DS.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.comfy))
+                .padding(12)
+            Label(folderName.map { "拖入「\($0)」" } ?? "拖入 PDF 到文档库", systemImage: "arrow.down.doc")
+                .font(DS.Fonts.headline)
+                .padding(16)
+                .dsFloatingPanel(radius: DS.Radius.comfy)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func importingOverlay(_ label: String) -> some View {

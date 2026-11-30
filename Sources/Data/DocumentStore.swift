@@ -9,6 +9,7 @@ import PDFKit
 /// 先落地再处理,兼容 iCloud/网盘等文件提供商(读 FileHandle 前先 copy 触发物化)。
 struct DocumentStore: Sendable {
     private static let normalizationLock = NSLock()
+    private static let libraryFileLock = NSLock()
     let db: AppDatabase
 
     var pdfDirectory: URL {
@@ -86,7 +87,6 @@ struct DocumentStore: Sendable {
     @discardableResult
     func importFile(from url: URL) throws -> DocumentRecord {
         let fm = FileManager.default
-        let destDir = try pdfDirectory
         let scratch = try scratchDirectory()
         let staged = scratch.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? fm.removeItem(at: staged) } // 成功 move 后此处静默失效
@@ -105,15 +105,26 @@ struct DocumentStore: Sendable {
 
         // 3) 哈希 + 去重
         let sha = try Self.sha256(ofFileAt: staged)
+        let (record, inserted) = try Self.libraryFileLock.withLock {
+            try installImport(staged, source: url, sha: sha)
+        }
+        if inserted {
+            _ = normalizedForReading(record)
+        }
+        return record
+    }
+
+    private func installImport(_ staged: URL, source: URL, sha: String) throws -> (DocumentRecord, Bool) {
+        let fm = FileManager.default
         if let existing = try document(sha256: sha) {
             let existingURL = try pdfURL(for: existing)
             if !fm.fileExists(atPath: existingURL.path) {
                 // Reimport must repair a missing local copy without resetting
                 // progress, vocabulary occurrences or ink associated with its SHA.
-                try fm.copyItem(at: staged, to: existingURL)
+                try fm.moveItem(at: staged, to: existingURL)
                 DiagLog.log("import: restored missing local PDF")
             }
-            return existing
+            return (existing, false)
         }
 
         // 4) 能否解析(含加密检测)
@@ -128,13 +139,13 @@ struct DocumentStore: Sendable {
         let hasTextLayer = Self.detectTextLayer(pdf)
 
         // 5) 移入正式位置 + 入库
-        let dest = destDir.appendingPathComponent("\(sha).pdf")
+        let dest = try pdfDirectory.appendingPathComponent("\(sha).pdf")
         if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
         try fm.moveItem(at: staged, to: dest)
 
         let rec = DocumentRecord(
             sha256: sha,
-            title: Self.displayTitle(from: url),
+            title: Self.displayTitle(from: source),
             fileName: "\(sha).pdf",
             pageCount: pageCount,
             hasTextLayer: hasTextLayer,
@@ -145,14 +156,15 @@ struct DocumentStore: Sendable {
             zoom: 1,
             zoomAuto: true
         )
-        try db.dbQueue.write { db in
-            try rec.insert(db)
+        do {
+            try db.dbQueue.write { db in
+                try rec.insert(db)
+            }
+        } catch {
+            try? fm.removeItem(at: dest)
+            throw error
         }
-
-        // 6) 生成"规范化读取副本"(非破坏性;失败静默,首次打开时还会再试)
-        _ = normalizedForReading(rec)
-
-        return rec
+        return (rec, true)
     }
 
     /// 保存阅读位置(页码 + 页内比例 + 缩放)。以内容哈希为键,多文件互不干扰。
@@ -170,13 +182,17 @@ struct DocumentStore: Sendable {
     }
 
     func delete(_ rec: DocumentRecord) throws {
-        try db.dbQueue.write { db in
-            _ = try DocumentRecord.deleteOne(db, key: rec.sha256)
-        }
-        if let url = try? pdfURL(for: rec) {
-            try? FileManager.default.removeItem(at: url)
-            let norm = url.deletingLastPathComponent().appendingPathComponent(rec.sha256 + ".norm.pdf")
-            try? FileManager.default.removeItem(at: norm)
+        try Self.libraryFileLock.withLock {
+            try db.dbQueue.write { db in
+                _ = try DocumentRecord.deleteOne(db, key: rec.sha256)
+            }
+            if let url = try? pdfURL(for: rec) {
+                Self.normalizationLock.withLock {
+                    try? FileManager.default.removeItem(at: url)
+                    let norm = url.deletingLastPathComponent().appendingPathComponent(rec.sha256 + ".norm.pdf")
+                    try? FileManager.default.removeItem(at: norm)
+                }
+            }
         }
     }
 
