@@ -10,6 +10,22 @@ enum BackupService {
     private static let manifestPath = "manifest.json"
     private static let pdfPrefix = "PDFs/"
     private static let graphPrefix = "KnowledgeGraphAssets/"
+    private static let dictionaryPrefix = "Dictionaries/"
+    private static let legacyDictionaryPath = dictionaryPrefix + "legacy.sqlite"
+    private static let preferencesPath = "ReaderPreferences.plist"
+    private static let metadataSizeLimit = 8 * 1024 * 1024
+
+    struct PersonalData {
+        let dictionaryDirectory: URL
+        let legacyDictionary: URL
+        let defaults: UserDefaults
+
+        static func current() throws -> Self {
+            try Self(dictionaryDirectory: DictionaryStore.dictionaryDirectory(),
+                     legacyDictionary: DictionaryStore.userDatabaseURL(),
+                     defaults: .standard)
+        }
+    }
 
     private struct Manifest: Codable {
         let format: Int
@@ -18,10 +34,11 @@ enum BackupService {
 
     static func exportBackup(db: AppDatabase) throws -> URL {
         try exportBackup(db: db, pdfDirectory: DocumentStore(db: db).pdfDirectory,
-                         graphDirectory: GraphAssets.directory())
+                         graphDirectory: GraphAssets.directory(), personal: PersonalData.current())
     }
 
-    static func exportBackup(db: AppDatabase, pdfDirectory: URL, graphDirectory: URL) throws -> URL {
+    static func exportBackup(db: AppDatabase, pdfDirectory: URL, graphDirectory: URL,
+                             personal: PersonalData? = nil) throws -> URL {
         try withStage { stage in
             let fm = FileManager.default
             let database = stage.appendingPathComponent(databasePath)
@@ -45,8 +62,26 @@ enum BackupService {
                     let path = graphPrefix + source.lastPathComponent
                     checksums[path] = try addAsset(at: source, as: path, stagedIn: stage, to: archive)
                 }
+                if let personal {
+                    let preferences = stage.appendingPathComponent(preferencesPath)
+                    let settings = try BackupPreferences.export(from: personal.defaults, records: records)
+                    guard settings.count <= metadataSizeLimit else { throw BackupError.invalidManifest }
+                    try settings.write(to: preferences)
+                    checksums[preferencesPath] = try DocumentStore.sha256(ofFileAt: preferences)
+                    try archive.addEntry(with: preferencesPath, fileURL: preferences)
+                    let dictionaries = try fm.contentsOfDirectory(at: personal.dictionaryDirectory,
+                                                                    includingPropertiesForKeys: nil)
+                    for source in dictionaries where isDictionaryName(source.lastPathComponent) {
+                        let path = dictionaryPrefix + source.lastPathComponent
+                        checksums[path] = try addAsset(at: source, as: path, stagedIn: stage, to: archive)
+                    }
+                    if fm.fileExists(atPath: personal.legacyDictionary.path) {
+                        checksums[legacyDictionaryPath] = try addAsset(at: personal.legacyDictionary,
+                            as: legacyDictionaryPath, stagedIn: stage, to: archive)
+                    }
+                }
                 let manifest = stage.appendingPathComponent(manifestPath)
-                try JSONEncoder().encode(Manifest(format: 2, entries: checksums)).write(to: manifest)
+                try JSONEncoder().encode(Manifest(format: personal == nil ? 2 : 3, entries: checksums)).write(to: manifest)
                 try archive.addEntry(with: manifestPath, fileURL: manifest)
             } catch {
                 try? fm.removeItem(at: zip)
@@ -59,10 +94,11 @@ enum BackupService {
 
     static func restoreBackup(from zip: URL, to db: AppDatabase) throws {
         try restoreBackup(from: zip, to: db, pdfDirectory: DocumentStore(db: db).pdfDirectory,
-                          graphDirectory: GraphAssets.directory())
+                          graphDirectory: GraphAssets.directory(), personal: PersonalData.current())
     }
 
-    static func restoreBackup(from zip: URL, to db: AppDatabase, pdfDirectory: URL, graphDirectory: URL) throws {
+    static func restoreBackup(from zip: URL, to db: AppDatabase, pdfDirectory: URL, graphDirectory: URL,
+                              personal: PersonalData? = nil) throws {
         try withStage { stage in
             let fm = FileManager.default
             let scope = zip.startAccessingSecurityScopedResource()
@@ -71,13 +107,14 @@ enum BackupService {
 
             var entries: [String: Entry] = [:]
             for entry in archive where entry.path == manifestPath || entry.path == databasePath
+                || entry.path == preferencesPath || entry.path.hasPrefix(dictionaryPrefix)
                 || entry.path.hasPrefix(pdfPrefix) || entry.path.hasPrefix(graphPrefix) {
                 guard entries[entry.path] == nil, entry.type == .file else { throw BackupError.invalidManifest }
                 entries[entry.path] = entry
             }
             let manifest: Manifest
             if let entry = entries.removeValue(forKey: manifestPath) {
-                guard entry.uncompressedSize <= 8 * 1024 * 1024 else { throw BackupError.invalidManifest }
+                guard entry.uncompressedSize <= metadataSizeLimit else { throw BackupError.invalidManifest }
                 let manifestURL = stage.appendingPathComponent(manifestPath)
                 try extract(entry, from: archive, to: manifestURL)
                 manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: manifestURL))
@@ -85,31 +122,54 @@ enum BackupService {
                 manifest = Manifest(format: 1)
             }
             guard let database = entries[databasePath],
-                  manifest.format == 1 || manifest.format == 2 else { throw BackupError.invalidManifest }
+                  (1...3).contains(manifest.format) else { throw BackupError.invalidManifest }
             let paths = Set(entries.keys)
             let checksums = manifest.entries ?? [:]
-            if manifest.format == 2 {
+            let personalPaths = paths.filter { $0 == preferencesPath || $0.hasPrefix(dictionaryPrefix) }
+            if manifest.format == 3 {
+                guard personal != nil, paths.contains(preferencesPath) else { throw BackupError.invalidManifest }
+            } else if !personalPaths.isEmpty {
+                throw BackupError.invalidManifest
+            }
+            if manifest.format >= 2 {
                 guard paths == Set(checksums.keys), checksums.values.allSatisfy(isDigest),
                       paths.allSatisfy(isSupportedPath) else { throw BackupError.invalidManifest }
             } else {
-                guard !paths.contains(where: { $0.hasPrefix(pdfPrefix) }) else { throw BackupError.invalidManifest }
+                guard checksums.isEmpty, !paths.contains(where: { $0.hasPrefix(pdfPrefix) })
+                else { throw BackupError.invalidManifest }
             }
             let snapshot = stage.appendingPathComponent(databasePath)
             try extract(database, from: archive, to: snapshot, expected: checksums[databasePath])
+            var restoredPreferences: [String: Any] = [:]
             try db.replaceDatabase(withFileAt: snapshot) { records in
                 let pdfs = try pdfEntries(for: records)
-                if manifest.format == 2 {
+                if manifest.format >= 2 {
                     guard pdfs == checksums.filter({ $0.key.hasPrefix(pdfPrefix) })
                     else { throw BackupError.invalidManifest }
                 }
                 var stagedAssets: [(URL, URL, String?)] = []
                 for (path, entry) in entries.sorted(by: { $0.key < $1.key }) where path != databasePath {
                     guard isSupportedPath(path) else { throw BackupError.invalidManifest }
-                    let destinationRoot = path.hasPrefix(pdfPrefix) ? pdfDirectory : graphDirectory
-                    let destination = destinationRoot.appendingPathComponent(String(path.split(separator: "/")[1]))
                     let temporary = stage.appendingPathComponent(UUID().uuidString)
                     let expected = checksums[path]
-                    try extract(entry, from: archive, to: temporary, expected: expected)
+                    if path == preferencesPath {
+                        guard entry.uncompressedSize <= metadataSizeLimit else { throw BackupError.invalidManifest }
+                        try extract(entry, from: archive, to: temporary, expected: expected)
+                        restoredPreferences = try BackupPreferences.validated(Data(contentsOf: temporary), records: records)
+                        continue
+                    }
+                    let name = String(path.split(separator: "/")[1])
+                    let destination: URL
+                    if path.hasPrefix(dictionaryPrefix), let personal {
+                        destination = path == legacyDictionaryPath ? personal.legacyDictionary
+                            : personal.dictionaryDirectory.appendingPathComponent(name)
+                        try extract(entry, from: archive, to: temporary, expected: expected)
+                        try validateDictionary(at: temporary)
+                    } else {
+                        destination = (path.hasPrefix(pdfPrefix) ? pdfDirectory : graphDirectory)
+                            .appendingPathComponent(name)
+                        try extract(entry, from: archive, to: temporary, expected: expected)
+                    }
                     stagedAssets.append((temporary, destination, expected))
                 }
                 // Check all existing assets before installing any missing ones.
@@ -124,6 +184,7 @@ enum BackupService {
                     try fm.moveItem(at: temporary, to: url)
                 }
             }
+            for (key, value) in restoredPreferences { personal?.defaults.set(value, forKey: key) }
         }
     }
 
@@ -153,8 +214,26 @@ enum BackupService {
             ["png", "jpg"].contains(URL(fileURLWithPath: name).pathExtension)
     }
 
+    private static func isDictionaryName(_ name: String) -> Bool {
+        name.hasSuffix(".sqlite") && UUID(uuidString: String(name.dropLast(".sqlite".count))) != nil
+    }
+
+    private static func validateDictionary(at url: URL) throws {
+        var config = Configuration()
+        config.readonly = true
+        try DatabaseQueue(path: url.path, configuration: config).read { db in
+            guard try String.fetchAll(db, sql: "PRAGMA quick_check") == ["ok"] else {
+                throw BackupError.invalidManifest
+            }
+            _ = try db.makeStatement(sql: "SELECT word, phonetic, translation, definition, pos, collins, oxford, tag, bnc, frq FROM dict LIMIT 0")
+            _ = try db.makeStatement(sql: "SELECT key, value FROM meta LIMIT 0")
+            _ = try db.makeStatement(sql: "SELECT form, word FROM form LIMIT 0")
+        }
+    }
+
     private static func isSupportedPath(_ path: String) -> Bool {
-        if path == databasePath { return true }
+        if path == databasePath || path == preferencesPath || path == legacyDictionaryPath { return true }
+        if path.hasPrefix(dictionaryPrefix) { return isDictionaryName(String(path.dropFirst(dictionaryPrefix.count))) }
         if path.hasPrefix(graphPrefix) { return isGraphAsset(String(path.dropFirst(graphPrefix.count))) }
         return path.hasPrefix(pdfPrefix) && path.hasSuffix(".pdf") &&
             isDigest(String(path.dropFirst(pdfPrefix.count).dropLast(4)))

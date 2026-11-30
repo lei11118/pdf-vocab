@@ -116,6 +116,101 @@ final class BackupRestoreTests: XCTestCase {
     }
 
     @MainActor
+    func testPersonalBackupRestoresDictionariesAndPortableSettings() throws {
+        try withDatabases { directory, live, source in
+            let originals = directory.appendingPathComponent("originals", isDirectory: true)
+            let restored = directory.appendingPathComponent("restored", isDirectory: true)
+            let from = try self.makePersonalData(in: originals)
+            let to = try self.makePersonalData(in: restored)
+            defer {
+                from.defaults.removePersistentDomain(forName: originals.path)
+                to.defaults.removePersistentDomain(forName: restored.path)
+            }
+            let book = try self.addBook(to: source, directory: originals)
+            let imported = UUID().uuidString + ".sqlite"
+            try self.writeDictionary(at: from.dictionaryDirectory.appendingPathComponent(imported), meaning: "能量")
+            try self.writeDictionary(at: from.legacyDictionary, meaning: "旧释义")
+            from.defaults.set([imported], forKey: "dictionary.disabled.v1")
+            from.defaults.set("horizontal", forKey: "readerLayoutMode")
+            from.defaults.set(false, forKey: "pencilHoverPreview")
+            from.defaults.set(0.34, forKey: "pencil.doc.\(book.sha256).dockX")
+            PencilToolState.saveDoc(PencilToolState(), sha: book.sha256, defaults: from.defaults)
+            from.defaults.set("source-only", forKey: "test.unrelated")
+            to.defaults.set("target-value", forKey: "test.unrelated")
+
+            let zip = try BackupService.exportBackup(db: source, pdfDirectory: originals,
+                                                     graphDirectory: originals, personal: from)
+            defer { try? FileManager.default.removeItem(at: zip) }
+            try BackupService.restoreBackup(from: zip, to: live, pdfDirectory: restored,
+                                            graphDirectory: restored, personal: to)
+
+            XCTAssertEqual(try self.dictionaryMeaning(at: to.dictionaryDirectory.appendingPathComponent(imported)), "能量")
+            XCTAssertEqual(try self.dictionaryMeaning(at: to.legacyDictionary), "旧释义")
+            XCTAssertEqual(to.defaults.stringArray(forKey: "dictionary.disabled.v1"), [imported])
+            XCTAssertEqual(to.defaults.string(forKey: "readerLayoutMode"), "horizontal")
+            XCTAssertEqual(to.defaults.object(forKey: "pencilHoverPreview") as? Bool, false)
+            XCTAssertEqual(to.defaults.double(forKey: "pencil.doc.\(book.sha256).dockX"), 0.34, accuracy: 0.001)
+            XCTAssertNotNil(PencilToolState.loadDoc(book.sha256, defaults: to.defaults))
+            XCTAssertEqual(to.defaults.string(forKey: "test.unrelated"), "target-value")
+        }
+    }
+
+    func testDictionaryConflictPreservesLocalRecordsAndSettings() throws {
+        try withDatabases { directory, live, source in
+            try self.addFolder("existing", to: live)
+            let originals = directory.appendingPathComponent("originals", isDirectory: true)
+            let restored = directory.appendingPathComponent("restored", isDirectory: true)
+            let from = try self.makePersonalData(in: originals)
+            let to = try self.makePersonalData(in: restored)
+            defer {
+                from.defaults.removePersistentDomain(forName: originals.path)
+                to.defaults.removePersistentDomain(forName: restored.path)
+            }
+            try self.writeDictionary(at: from.legacyDictionary, meaning: "备份")
+            try self.writeDictionary(at: to.legacyDictionary, meaning: "本机")
+            from.defaults.set("horizontal", forKey: "readerLayoutMode")
+            to.defaults.set("vertical", forKey: "readerLayoutMode")
+
+            let zip = try BackupService.exportBackup(db: source, pdfDirectory: originals,
+                                                     graphDirectory: originals, personal: from)
+            defer { try? FileManager.default.removeItem(at: zip) }
+            XCTAssertThrowsError(try BackupService.restoreBackup(from: zip, to: live, pdfDirectory: restored,
+                                                                 graphDirectory: restored, personal: to))
+            XCTAssertEqual(try self.folderIDs(in: live), ["existing"])
+            XCTAssertEqual(try self.dictionaryMeaning(at: to.legacyDictionary), "本机")
+            XCTAssertEqual(to.defaults.string(forKey: "readerLayoutMode"), "vertical")
+        }
+    }
+
+    private func makePersonalData(in root: URL) throws -> BackupService.PersonalData {
+        let folder = root.appendingPathComponent("Dictionaries", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return BackupService.PersonalData(dictionaryDirectory: folder,
+                                          legacyDictionary: root.appendingPathComponent("userdict.sqlite"),
+                                          defaults: try XCTUnwrap(UserDefaults(suiteName: root.path)))
+    }
+
+    private func writeDictionary(at url: URL, meaning: String) throws {
+        try DatabaseQueue(path: url.path).write { db in
+            try db.execute(sql: """
+                CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE dict(word TEXT PRIMARY KEY, phonetic TEXT, translation TEXT, definition TEXT, pos TEXT,
+                                  collins INTEGER, oxford INTEGER, tag TEXT, bnc INTEGER, frq INTEGER);
+                CREATE TABLE form(form TEXT PRIMARY KEY, word TEXT);
+                INSERT INTO dict(word, translation) VALUES ('energy', ?);
+                """, arguments: [meaning])
+        }
+    }
+
+    private func dictionaryMeaning(at url: URL) throws -> String? {
+        var config = Configuration()
+        config.readonly = true
+        return try DatabaseQueue(path: url.path, configuration: config).read {
+            try String.fetchOne($0, sql: "SELECT translation FROM dict WHERE word = 'energy'")
+        }
+    }
+
+    @MainActor
     private func addBook(to database: AppDatabase, directory: URL) throws -> DocumentRecord {
         let original = directory.appendingPathComponent("source.pdf")
         let data = HumanReadingAuditFixture.nativePDF()

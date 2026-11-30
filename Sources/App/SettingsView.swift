@@ -136,7 +136,7 @@ struct SettingsView: View {
                 } header: {
                     Text("数据(仅存本机)")
                 } footer: {
-                    Text("备份包含本机数据库、书库中的 PDF 副本和知识图谱图片。请另行保留导入的词典和设置。")
+                    Text("备份包含本机数据库、PDF 副本、图谱图片、导入的词典和阅读书写设置。离线翻译语言包和模型可在换机后重新准备。")
                 }
                 dictionarySection
             }
@@ -281,7 +281,10 @@ struct SettingsView: View {
             if let errorText {
                 restoreMessage = "恢复失败:\(errorText)"
             } else {
-                restoreMessage = "数据已恢复。若界面未刷新,请返回文档库查看。"
+                DictionaryStore.shared.reloadUserDictionary()
+                dictionarySources = DictionaryStore.shared.catalog()
+                NotificationCenter.default.post(name: .dictionarySelectionChanged, object: nil)
+                restoreMessage = "数据已恢复。若界面未刷新，请返回文档库查看。"
                 NotificationCenter.default.post(name: .yuewenDataDidRestore, object: nil)
             }
         }
