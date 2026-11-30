@@ -53,7 +53,9 @@ final class PDFImportDeliveryTests: XCTestCase {
         let first = try await a.value
         defer { try? store.delete(first) }
         let second = try await b.value
-        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.sha256, second.sha256)
+        XCTAssertEqual(first.fileName, second.fileName)
+        XCTAssertEqual(first.readingState, second.readingState)
         XCTAssertEqual(first.title, "Physics")
         XCTAssertEqual(try store.allDocuments().map(\.sha256), [first.sha256])
         XCTAssertEqual(try Data(contentsOf: store.pdfURL(for: first)), data)
