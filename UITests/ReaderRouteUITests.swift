@@ -50,6 +50,27 @@ final class ReaderRouteUITests:XCTestCase {
         XCTAssertTrue(app.buttons["reader.page-indicator"].waitForExistence(timeout: 15))
     }
 
+    func testSystemDragFromPDFProviderImportsIntoBookshelf() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--pdf-drop-audit", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+
+        let source = app.descendants(matching: .any).matching(identifier: "drop-audit-source").firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 15))
+        let title = try XCTUnwrap(source.value as? String)
+        let book = app.buttons.containing(.staticText, identifier: title).firstMatch
+        XCTAssertFalse(book.exists)
+        let target = app.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.64))
+        source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 1.2, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.4)
+
+        XCTAssertTrue(book.waitForExistence(timeout: 20))
+        attachAuditScreenshot("bookshelf-after-pdf-drop", app: app)
+        book.tap()
+        XCTAssertTrue(app.buttons["reader.page-indicator"].waitForExistence(timeout: 15))
+    }
+
     func testContextAndDictionaryShareScrollableSurfaces() {
         let app = XCUIApplication()
         app.launchArguments = ["--context-display-audit","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]

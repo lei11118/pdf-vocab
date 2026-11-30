@@ -27,6 +27,8 @@ struct PdfVocabApp: App {
                 ContextDisplayAuditView()
             } else if ProcessInfo.processInfo.arguments.contains("--gesture-audit") {
                 ReaderGestureAuditView()
+            } else if ProcessInfo.processInfo.arguments.contains("--pdf-drop-audit") {
+                PDFDropAuditView { appContent }
             } else {
                 appContent
             }
@@ -59,6 +61,38 @@ struct PdfVocabApp: App {
 }
 
 #if DEBUG
+/// A system drag source for exercising the normal bookshelf drop target in the simulator.
+private struct PDFDropAuditView<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    @State private var file: URL?
+
+    var body: some View {
+        content().safeAreaInset(edge: .bottom, spacing: 0) {
+            if let file {
+                Label("拖入测试 PDF", systemImage: "doc")
+                    .padding(16)
+                    .background(.regularMaterial, in: Capsule())
+                    .accessibilityIdentifier("drop-audit-source")
+                    .accessibilityValue(file.deletingPathExtension().lastPathComponent)
+                    .onDrag { NSItemProvider(contentsOf: file) ?? NSItemProvider() }
+            }
+        }
+        .task {
+            guard file == nil else { return }
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("Drop-audit-\(UUID().uuidString.prefix(8)).pdf")
+            do {
+                var data = HumanReadingAuditFixture.nativePDF()
+                data.append(Data("\n% \(destination.lastPathComponent)\n".utf8))
+                try data.write(to: destination)
+                file = destination
+            } catch {
+                DiagLog.log("drop audit: fixture write failed")
+            }
+        }
+    }
+}
+
 /// Static, database-free surfaces for verifying contextual and dictionary AX layout.
 @MainActor
 private struct ContextDisplayAuditView: View {

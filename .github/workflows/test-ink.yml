@@ -166,6 +166,7 @@ jobs:
             TEST_ARGS=(
               -only-testing:ReaderRouteUITests/ReaderRouteUITests/testWorkspaceNavigationAtPortraitAndLandscapeWidths
               -only-testing:ReaderRouteUITests/ReaderRouteUITests/testLibraryOriginalManagementReturnsToTheSamePDF
+              -only-testing:ReaderRouteUITests/ReaderRouteUITests/testSystemDragFromPDFProviderImportsIntoBookshelf
             )
           fi
           xcodebuild test -project PdfVocab.xcodeproj -scheme PdfVocab -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -resultBundlePath build/InkTests.xcresult "${TEST_ARGS[@]}" "${XCODEBUILD_ARGS[@]}" CODE_SIGNING_ALLOWED=NO
