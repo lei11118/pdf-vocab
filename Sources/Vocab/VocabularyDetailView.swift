@@ -4,7 +4,7 @@ import SwiftUI
 struct VocabularyDetailView: View {
     let store: VocabStore
     let word: VocabStore.WordSummary
-    var onJump: ((VocabJumpTarget) -> Void)? = nil
+    var onJump: ((ReaderSourceLocation) -> Void)? = nil
 
     @Environment(\.readerPanelClose) private var panelClose
     @Environment(\.dismiss) private var dismiss
@@ -92,13 +92,11 @@ struct VocabularyDetailView: View {
         }
     }
 
-    private var jumpTarget: VocabJumpTarget? {
+    private var jumpTarget: ReaderSourceLocation? {
         guard let title = word.sourceDocTitle, let page = word.sourcePage, let sha = word.sourceDocSha else { return nil }
-        return VocabJumpTarget(
+        return ReaderSourceLocation(
             docSha: sha,
-            docTitle: title,
             page: page,
-            term: word.surface,
             rectsJSON: word.sourceRectsJSON
         )
     }

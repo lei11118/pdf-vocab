@@ -47,6 +47,11 @@ struct GraphScreenshot: Codable, Equatable {
     var sourceRect: CGRect // normalized PDF crop box, bottom-left origin
     var words: [GraphWord] = []
     var ocrStatus = "pending"
+
+    var sourceLocation: ReaderSourceLocation {
+        ReaderSourceLocation(docSha: sourceDocId, page: pageIndex,
+                             region: .cropFraction(.init(sourceRect)))
+    }
 }
 struct KnowledgeNode: Codable, Identifiable, Equatable {
     enum Kind: String, Codable { case text, screenshot, ink, document }

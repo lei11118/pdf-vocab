@@ -6,9 +6,8 @@ import PDFKit
 struct ReaderSearchSheet: View {
     let url: URL
     let docSha: String
-    let docTitle: String
     let ocrStore: OCRStore
-    var onJump: (VocabJumpTarget) -> Void = { _ in }
+    var onJump: (ReaderSourceLocation) -> Void = { _ in }
 
     struct SearchHit: Identifiable {
         let id = UUID()
@@ -42,11 +41,9 @@ struct ReaderSearchSheet: View {
                 }
                 ForEach(hits) { hit in
                     Button {
-                        onJump(VocabJumpTarget(
+                        onJump(ReaderSourceLocation(
                             docSha: docSha,
-                            docTitle: docTitle,
                             page: hit.page,
-                            term: query,
                             rectsJSON: hit.rectsJSON
                         ))
                         closePanel()

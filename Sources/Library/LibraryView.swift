@@ -31,7 +31,7 @@ struct LibraryView: View {
     @State private var didLaunchRouteAudit = false
     @State private var didLaunchHumanReadingAudit = false
     #endif
-    @State private var readerJump: VocabJumpTarget?
+    @State private var readerJump: ReaderSourceLocation?
     @State private var query = ""
     @State private var vocabCount = 0
     @State private var viewportWidth: CGFloat = 834

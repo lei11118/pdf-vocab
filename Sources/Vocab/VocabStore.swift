@@ -565,13 +565,3 @@ struct VocabStore: Sendable {
         return Set(ids)
     }
 }
-
-/// 生词出处跳转目标(v0.8.0):生词本"一键抵达"的载荷。
-struct VocabJumpTarget: Hashable {
-    var docSha: String
-    var docTitle: String
-    var page: Int
-    var term: String
-    /// 该处高亮的矩形 JSON(可 nil:只跳页不画临时高亮)
-    var rectsJSON: String?
-}

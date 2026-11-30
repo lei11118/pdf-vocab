@@ -1029,7 +1029,7 @@ final class InteractionPolishTests:XCTestCase {
             ("function-window", CGSize(width: 834, height: 900), AnyView(ReaderCapsulePanel(title:"设置",bounds:CGSize(width:834,height:900),onClose:{}) { SettingsView(db:db) })),
             ("export-window-narrow",CGSize(width:320,height:700),AnyView(AnkiExportSheet(store:store,words:store.listWords()))),
             ("translation-window",CGSize(width:320,height:600),AnyView(ReaderSentenceTranslationView(text:"Every word connects to another idea.",cached:"每个单词都与另一个概念相联系。"))),
-            ("search-window-narrow",CGSize(width:320,height:600),AnyView(ReaderSearchSheet(url:try docs.pdfURL(for:record),docSha:record.sha256,docTitle:record.title,ocrStore:OCRStore(db:db)))),
+            ("search-window-narrow",CGSize(width:320,height:600),AnyView(ReaderSearchSheet(url:try docs.pdfURL(for:record),docSha:record.sha256,ocrStore:OCRStore(db:db)))),
             ("graph-window-narrow", CGSize(width: 300, height: 650), AnyView(KnowledgeGraphView(model:graphReview,tools:PencilToolSession(),vocab:store).environment(\.readerPanelClose,{}))),
             ("master-graph-ipad",CGSize(width:834,height:1194),AnyView(KnowledgeGraphLibrary(store:docs))),
             ("vocab-dark", CGSize(width: 834, height: 1194), AnyView(VocabListView(store: store).preferredColorScheme(.dark))),

@@ -25,7 +25,6 @@ struct ReaderView: View {
     @State private var showSettings = false
     @State private var showToolCustomization = false
     @State private var showVocab = false
-    @State private var suppressSave = false
     @AppStorage("autoSpeakOnSelect") private var autoSpeakOnSelect = false
     @AppStorage(FeatureFlags.contextReadingEnabledKey) private var contextReadingEnabled = false
     @AppStorage(TranslationModel.preferenceKey) private var translationModelID = TranslationModel.systemID
@@ -61,7 +60,7 @@ struct ReaderView: View {
     @State private var shareFile: ShareFileItem?
     @Environment(\.scenePhase) private var scenePhase
     /// 生词本"一键抵达"目标(v0.8.0;来自主页生词本=预览模式,会话内不记忆阅读位置)
-    let jumpTarget: VocabJumpTarget?
+    let jumpTarget: ReaderSourceLocation?
 
     /// v0.14.0:手写工具会话(浮动工具带)
     @StateObject private var pencilTools = PencilToolSession()
@@ -93,13 +92,12 @@ struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     private func closePanel() { if let panelClose { panelClose() } else { dismiss() } }
 
-    init(doc: DocumentRecord, store: DocumentStore, jumpTarget: VocabJumpTarget? = nil) {
+    init(doc: DocumentRecord, store: DocumentStore, jumpTarget: ReaderSourceLocation? = nil) {
         self.doc = doc
         self.store = store
         self.jumpTarget = jumpTarget
         _graphModel = StateObject(wrappedValue: KnowledgeGraphStore.session(docId: doc.sha256, db: store.db))
         _currentPage = State(initialValue: jumpTarget?.page ?? doc.lastPage)
-        _suppressSave = State(initialValue: jumpTarget != nil)
         // v0.24.0:按书恢复上次的书写状态(可在设置里关闭)
         let restoreWriting = (UserDefaults.standard.object(forKey: "restoreWritingState") as? Bool) ?? true
         let savedMark = (UserDefaults.standard.object(forKey: "pencil.doc.\(doc.sha256).mark") as? Bool) ?? false
@@ -423,12 +421,7 @@ struct ReaderView: View {
         chromeContent
             .readerPanel(isPresented: $showGraph, title: "知识图谱") {
                 KnowledgeGraphView(model: graphModel, tools: pencilTools, vocab: VocabStore(db: store.db), onSource: { shot in
-                    if let page = readerHandle.coordinator?.pdfView?.document?.page(at:shot.pageIndex) {
-                        let bounds = page.bounds(for:.cropBox), r = shot.sourceRect
-                        let rect = CGRect(x:bounds.minX+r.minX*bounds.width,y:bounds.minY+r.minY*bounds.height,width:r.width*bounds.width,height:r.height*bounds.height)
-                        readerHandle.coordinator?.jumpToVocab(target:VocabJumpTarget(docSha:doc.sha256,docTitle:doc.title,page:shot.pageIndex,term:"",rectsJSON:VocabStore.rectsToJSON([rect])))
-                    }
-                    currentPage = shot.pageIndex
+                    readerHandle.coordinator?.jumpToSource(target: shot.sourceLocation)
                 })
             }
             .readerPanel(isPresented: $showSettings, title: "设置") {
@@ -437,7 +430,7 @@ struct ReaderView: View {
             .readerPanel(isPresented: $showVocab, title: "生词本") {
                 VocabListView(store: VocabStore(db: store.db), scopeDocSha: doc.sha256, onJump: { target in
                     showVocab = false
-                    readerHandle.coordinator?.jumpToVocab(target: target)
+                    readerHandle.coordinator?.jumpToSource(target: target)
                 }, docStore: store, onClose: { showVocab = false })
             }
             .readerPanel(isPresented: $showOutline, title: "目录与书签") {
@@ -449,8 +442,7 @@ struct ReaderView: View {
                         currentPage: currentPage,
                         bookmarkStore: BookmarkStore(db: store.db),
                         onJump: { page in
-                            readerHandle.coordinator?.go(toPage: page)
-                            currentPage = page
+                            readerHandle.coordinator?.jumpToSource(target: ReaderSourceLocation(docSha: doc.sha256, page: page))
                         }
                     )
                 }
@@ -460,10 +452,9 @@ struct ReaderView: View {
                     ReaderSearchSheet(
                         url: resolvedURL,
                         docSha: doc.sha256,
-                        docTitle: doc.title,
                         ocrStore: OCRStore(db: store.db),
                         onJump: { target in
-                            readerHandle.coordinator?.jumpToVocab(target: target)
+                            readerHandle.coordinator?.jumpToSource(target: target)
                         }
                     )
                 }
@@ -1244,7 +1235,6 @@ struct ReaderView: View {
                         withAnimation(reduceMotion ? nil : .easeInOut(duration: DS.Motion.base)) { focusMode.toggle() }
                     },
                     jumpTarget: jumpTarget,
-                    onVocabJumpPerformed: { suppressSave = true },
                     onVocabWordTap: { term in
                         cardContent = .word(term)
                     },
@@ -1485,7 +1475,7 @@ struct ReaderView: View {
 
     private func saveProgressNow() {
         // v0.8.0:生词本"一键抵达"预览会话不记忆阅读位置(返回主页进度不被打乱)
-        guard !suppressSave else { return }
+        guard jumpTarget == nil else { return }
         guard let state = readerHandle.coordinator?.captureReadingState() else { return }
         try? store.saveReadingState(state, for: doc.sha256)
     }

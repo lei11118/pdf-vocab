@@ -47,8 +47,7 @@ struct PDFKitView: UIViewRepresentable {
     var onPencilSqueeze: ((CGPoint) -> Void)? = nil
     /// v0.16.0:四指轻点进入/退出专注模式(Notability 式低干扰手势)
     var onFocusToggle: (() -> Void)? = nil
-    var jumpTarget: VocabJumpTarget? = nil
-    var onVocabJumpPerformed: () -> Void = {}
+    var jumpTarget: ReaderSourceLocation? = nil
     var onVocabWordTap: (String) -> Void = { _ in }
     var onPageChanged: (Int) -> Void
     var onSelectionInfo: (SelectionInfo?) -> Void
@@ -78,8 +77,7 @@ struct PDFKitView: UIViewRepresentable {
         coordinator.toolSession = toolSession
         coordinator.onPencilSqueeze = onPencilSqueeze
         coordinator.onFocusToggle = onFocusToggle
-        coordinator.pendingVocabJump = jumpTarget
-        coordinator.onVocabJumpPerformed = onVocabJumpPerformed
+        coordinator.pendingSourceJump = jumpTarget
         coordinator.onVocabWordTap = onVocabWordTap
         return coordinator
     }
@@ -165,7 +163,6 @@ struct PDFKitView: UIViewRepresentable {
         context.coordinator.hapticsEnabled = hapticsEnabled
         context.coordinator.onHoverUpdate = onHoverUpdate
         context.coordinator.onHoverEnd = onHoverEnd
-        context.coordinator.onVocabJumpPerformed = onVocabJumpPerformed
         context.coordinator.setMarkMode(markMode)
         context.coordinator.onFormulaCircleOutcome = onFormulaCircleOutcome
         context.coordinator.toolSession = toolSession

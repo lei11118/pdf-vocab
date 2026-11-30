@@ -6,6 +6,7 @@ struct KnowledgeGraphView: View {
     @ObservedObject var tools: PencilToolSession
     let vocab: VocabStore
     var onSource: ((GraphScreenshot) -> Void)?
+    var closesOnSource = true
     var libraryDocuments: [DocumentRecord]?
     var onOpenDocument: ((String) -> Void)?
     @Environment(\.readerPanelClose) private var panelClose
@@ -32,9 +33,11 @@ struct KnowledgeGraphView: View {
     }
 
     init(docId: String, db: AppDatabase, tools: PencilToolSession, onSource: ((GraphScreenshot) -> Void)? = nil,
+         closesOnSource: Bool = true,
          libraryDocuments: [DocumentRecord]? = nil, onOpenDocument: ((String) -> Void)? = nil) {
         _model = StateObject(wrappedValue: KnowledgeGraphStore.session(docId: docId, db: db))
         self.tools = tools; vocab = VocabStore(db: db); self.onSource = onSource
+        self.closesOnSource = closesOnSource
         self.libraryDocuments = libraryDocuments; self.onOpenDocument = onOpenDocument
     }
     init(model: KnowledgeGraphStore, tools: PencilToolSession, vocab: VocabStore, onSource: ((GraphScreenshot) -> Void)? = nil) {
@@ -240,7 +243,14 @@ struct KnowledgeGraphView: View {
                 Image(systemName: node.kind == .ink ? "pencil.tip" : node.kind == .text ? "text.alignleft" : node.kind == .document ? "book.closed" : "photo")
                 Text(node.isNew ? "新" : node.kind == .text ? "文本" : node.kind == .ink ? "标记" : node.kind == .document ? "文档图谱" : "截图").font(.caption)
                 Spacer()
-                if let shot = node.screenshot, onSource != nil { Button("来源") { model.save(immediate: true); closePanel(); onSource?(shot) }.font(.caption) }
+                if let shot = node.screenshot, let onSource {
+                    Button("来源") {
+                        model.save(immediate: true)
+                        if closesOnSource { closePanel() }
+                        onSource(shot)
+                    }
+                    .font(.caption)
+                }
                 if editing == node.id { Button("完成") { editing = nil }.font(.caption) }
                 else if node.kind == .text { Button("编辑") { selected = node.id; model.checkpoint(); editing = node.id }.font(.caption) }
             }

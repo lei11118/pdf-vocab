@@ -47,9 +47,9 @@ final class ReaderCoordinator: NSObject {
     private var permHitRects: [(page: PDFPage, rect: CGRect, term: String)] = []
 
     // v0.8.0:生词本跳转(v0.8.0)——橙色临时高亮,短暂显示后自动消失
-    var pendingVocabJump: VocabJumpTarget?
-    var onVocabJumpPerformed: (() -> Void)?
-    private var jumpAnnotations: [(page: PDFPage, annotation: PDFAnnotation)] = []
+    var pendingSourceJump: ReaderSourceLocation?
+    private var sourceHighlight: (page: PDFPage, rects: [CGRect])?
+    private let sourceHighlightLayer = CAShapeLayer()
     private var jumpClearWork: DispatchWorkItem?
 
     // v0.9.0(M4):Pencil 标记层(按页 PKCanvasView 叠加);v0.10.0:挤压交给原生、触型还原账本
@@ -344,12 +344,14 @@ final class ReaderCoordinator: NSObject {
                 self.suppressNativeSelection(in: view)
             }
         }
-        if let jump = pendingVocabJump {
+        let initialJump = pendingSourceJump
+        pendingSourceJump = nil
+        if let jump = initialJump, jump.matches(documentSHA: docSha, pageCount: pdfView?.document?.pageCount ?? 0) {
             // v0.8.0:生词本跳转(橙色临时高亮)——优先于阅读位置恢复(预览不覆盖进度)
-            pendingVocabJump = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                guard let self, let doc = self.pdfView?.document else { return }
-                self.performVocabJump(jump, doc: doc)
+            let initialDocument = pdfView?.document
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self, weak initialDocument] in
+                guard let self, let initialDocument, self.pdfView?.document === initialDocument else { return }
+                self.jumpToSource(target: jump)
             }
         } else if let state = pendingRestore {
             pendingRestore = nil
@@ -3366,50 +3368,49 @@ final class ReaderCoordinator: NSObject {
         PencilHaptics.selectionCompleted(at: lastTouchViewPoint)
     }
 
-    /// 生词本 → 出处跳转:跳页 + 橙色临时高亮(约 2.5s 自动消失;点空白/清选区也会清掉)。
-    func jumpToVocab(target: VocabJumpTarget) {
-        guard let pdfView, let doc = pdfView.document else { return }
-        performVocabJump(target, doc: doc)
+    /// Locate a source without adding a transient annotation to the PDF.
+    @discardableResult
+    func jumpToSource(target: ReaderSourceLocation) -> Bool {
+        guard let pdfView, let document = pdfView.document,
+              target.matches(documentSHA: docSha, pageCount: document.pageCount),
+              let page = document.page(at: target.page) else { return false }
+        clearJumpHighlight()
+        hasUserInteracted = true
+        let rects = target.pageRectangles(cropBox: page.bounds(for: .cropBox),
+                                          displayBox: page.bounds(for: pdfView.displayBox))
+        if let first = rects.first {
+            pdfView.go(to: first, on: page)
+            sourceHighlight = (page, rects)
+            refreshSourceHighlight()
+            let work = DispatchWorkItem { [weak self] in self?.clearJumpHighlight() }
+            jumpClearWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+        } else {
+            pdfView.go(to: page)
+        }
+        lastGoodPage = (target.page, CFAbsoluteTimeGetCurrent())
+        jumpGuardUntil = CFAbsoluteTimeGetCurrent() + 0.6
+        DiagLog.log("source jump: page=\(target.page) rects=\(rects.count)")
+        return true
     }
 
-    private func performVocabJump(_ target: VocabJumpTarget, doc: PDFDocument) {
-        guard let pdfView else { return }
-        clearJumpHighlight()
-        let idx = min(max(target.page, 0), max(doc.pageCount - 1, 0))
-        guard let page = doc.page(at: idx) else { return }
-        pdfView.go(to: page)
-        lastGoodPage = (idx, CFAbsoluteTimeGetCurrent())
-        jumpGuardUntil = CFAbsoluteTimeGetCurrent() + 0.6
-        var added = 0
-        if let json = target.rectsJSON {
-            for rect in VocabStore.rectsFromJSON(json) where SelectionGeometry.isValid(rect) {
-                // v0.8.3:存储的 rects 即"显示矩形",直接使用(不再二次扩边)
-                let annotation = PDFAnnotation(
-                    bounds: rect,
-                    forType: .highlight,
-                    withProperties: nil
-                )
-                annotation.color = UIColor.systemOrange.withAlphaComponent(0.4)
-                page.addAnnotation(annotation)
-                jumpAnnotations.append((page, annotation))
-                added += 1
-            }
+    private func refreshSourceHighlight() {
+        guard let pdfView, let sourceHighlight else { return }
+        let path = CGMutablePath()
+        for rect in sourceHighlight.rects {
+            let visible = pdfView.convert(rect, from: sourceHighlight.page).intersection(pdfView.bounds)
+            if SelectionGeometry.isValid(visible) { path.addRect(visible) }
         }
-        DiagLog.log("vocab jump: page->\(idx) 「\(target.term)」 rects=\(added)")
-        let work = DispatchWorkItem { [weak self] in self?.clearJumpHighlight() }
-        jumpClearWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
-        onVocabJumpPerformed?()
+        drawHighlight(sourceHighlightLayer, in: pdfView, path: path,
+                      color: UIColor.systemOrange.withAlphaComponent(0.4), name: "reader-source-highlight")
     }
 
     private func clearJumpHighlight() {
         jumpClearWork?.cancel()
         jumpClearWork = nil
-        guard !jumpAnnotations.isEmpty else { return }
-        for (page, annotation) in jumpAnnotations {
-            page.removeAnnotation(annotation)
-        }
-        jumpAnnotations.removeAll()
+        sourceHighlight = nil
+        sourceHighlightLayer.removeFromSuperlayer()
+        sourceHighlightLayer.path = nil
     }
 
     /// 选词后的生词本联动(后台):已收录 → 追加新语境(不重复建卡);
@@ -3526,6 +3527,7 @@ final class ReaderCoordinator: NSObject {
     private func refreshHandles() {
         refreshSelectionHighlight()
         refreshHoverHighlight()
+        refreshSourceHighlight()
         (pdfView as? VocabPDFView)?.refreshLinkOutlines()
         guard let pdfView, let (page, lineRects) = orderedSelectionRects(),
               let firstLine = lineRects.first, let lastLine = lineRects.last else {

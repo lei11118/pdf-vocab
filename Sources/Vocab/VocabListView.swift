@@ -17,7 +17,7 @@ import UniformTypeIdentifiers
 struct VocabListView: View {
     let store: VocabStore
     var scopeDocSha: String? = nil
-    var onJump: ((VocabJumpTarget) -> Void)? = nil
+    var onJump: ((ReaderSourceLocation) -> Void)? = nil
     /// v0.13.0:导出时若提供,可生成「页面截图」媒体
     var docStore: DocumentStore? = nil
     var onClose: (() -> Void)? = nil
@@ -662,11 +662,9 @@ struct VocabListView: View {
 
     private func jumpToSource(_ word: VocabStore.WordSummary) {
         guard let title = word.sourceDocTitle, let page = word.sourcePage, let sha = word.sourceDocSha else { return }
-        onJump?(VocabJumpTarget(
+        onJump?(ReaderSourceLocation(
             docSha: sha,
-            docTitle: title,
             page: page,
-            term: word.surface,
             rectsJSON: word.sourceRectsJSON
         ))
     }
@@ -755,11 +753,9 @@ struct VocabListView: View {
                                 .lineSpacing(3)
                                 .fixedSize(horizontal: false, vertical: true)
                             Button {
-                                onJump?(VocabJumpTarget(
+                                onJump?(ReaderSourceLocation(
                                     docSha: occ.docSha,
-                                    docTitle: occ.docTitle,
                                     page: occ.page,
-                                    term: word.surface,
                                     rectsJSON: occ.rectsJSON
                                 ))
                                 contextWord = nil
