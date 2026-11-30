@@ -65,14 +65,8 @@ extension DocumentStore {
         let temporary = try scratchDirectory().appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? manager.removeItem(at: temporary) }
 
-        var coordinationError: NSError?
-        var readError: Error?
-        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readable in
-            do { try manager.copyItem(at: readable, to: temporary) }
-            catch { readError = error }
-        }
-        guard coordinationError == nil, readError == nil,
-              manager.fileExists(atPath: temporary.path) else { throw DocumentOriginalError.needsAuthorization }
+        do { try Self.copyCoordinatedFile(from: url, to: temporary) }
+        catch { throw DocumentOriginalError.needsAuthorization }
         guard try Self.sha256(ofFileAt: temporary) == document.sha256 else { throw DocumentOriginalError.differentContents }
         let retainedBookmark = refreshBookmark ? nil : existingBookmark
         guard let bookmark = retainedBookmark ?? (try? url.bookmarkData(options: [.minimalBookmark],

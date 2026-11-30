@@ -28,7 +28,9 @@ struct PdfVocabApp: App {
             } else if ProcessInfo.processInfo.arguments.contains("--gesture-audit") {
                 ReaderGestureAuditView()
             } else if ProcessInfo.processInfo.arguments.contains("--pdf-drop-audit") {
-                PDFDropAuditView { appContent }
+                PDFTransferAuditView { appContent }
+            } else if ProcessInfo.processInfo.arguments.contains("--pdf-open-audit") {
+                PDFTransferAuditView(exposesOpenURL: true) { appContent }
             } else {
                 appContent
             }
@@ -36,6 +38,7 @@ struct PdfVocabApp: App {
             appContent
             #endif
         }
+        .handlesExternalEvents(matching: ["file:"])
         WindowGroup("PDF", id: PDFReaderWindowRequest.sceneID, for: PDFReaderWindowRequest.self) { $request in
             if let store, let request {
                 PDFReaderWindow(store: store, request: request)
@@ -43,10 +46,12 @@ struct PdfVocabApp: App {
                     .buttonStyle(DSPressableButtonStyle())
             }
         }
+        .handlesExternalEvents(matching: [])
     }
     @ViewBuilder private var appContent:some View {
             if let store {
                 LibraryView(store: store)
+                    .handlesExternalEvents(preferring: ["file:"], allowing: ["file:"])
                     .tint(DS.accent)
                     .buttonStyle(DSPressableButtonStyle())
                     .preferredColorScheme(nil)
@@ -61,37 +66,47 @@ struct PdfVocabApp: App {
 }
 
 #if DEBUG
-/// A system drag source for exercising the normal bookshelf drop target in the simulator.
-private struct PDFDropAuditView<Content: View>: View {
+/// Supplies a PDF fixture for system drag and open events in the simulator.
+private struct PDFTransferAuditView<Content: View>: View {
+    var exposesOpenURL = false
     @ViewBuilder var content: () -> Content
     @State private var file: URL?
 
     var body: some View {
         content().safeAreaInset(edge: .bottom, spacing: 0) {
             if let file {
-                Label("拖入测试 PDF", systemImage: "doc")
-                    .padding(16)
-                    .background(.regularMaterial, in: Capsule())
-                    .accessibilityIdentifier("drop-audit-source")
-                    .accessibilityValue(file.deletingPathExtension().lastPathComponent)
-                    .onDrag {
-                        let provider = NSItemProvider(contentsOf: file) ?? NSItemProvider()
-                        provider.suggestedName = file.lastPathComponent
-                        return provider
-                    }
+                if exposesOpenURL {
+                    Text("测试 PDF 文件链接")
+                        .accessibilityIdentifier("open-audit-source")
+                        .accessibilityValue(file.absoluteString)
+                } else {
+                    Label("拖入测试 PDF", systemImage: "doc")
+                        .padding(16)
+                        .background(.regularMaterial, in: Capsule())
+                        .accessibilityIdentifier("drop-audit-source")
+                        .accessibilityValue(file.deletingPathExtension().lastPathComponent)
+                        .onDrag {
+                            let provider = NSItemProvider(contentsOf: file) ?? NSItemProvider()
+                            provider.suggestedName = file.lastPathComponent
+                            return provider
+                        }
+                }
             }
         }
         .task {
             guard file == nil else { return }
-            let destination = FileManager.default.temporaryDirectory
-                .appendingPathComponent("Drop-audit-\(UUID().uuidString.prefix(8)).pdf")
             do {
+                let directory = exposesOpenURL ? try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                                            appropriateFor: nil, create: true)
+                                               : FileManager.default.temporaryDirectory
+                let prefix = exposesOpenURL ? "Open-audit" : "Drop-audit"
+                let destination = directory.appendingPathComponent("\(prefix)-\(UUID().uuidString.prefix(8)).pdf")
                 var data = HumanReadingAuditFixture.nativePDF()
                 data.append(Data("\n% \(destination.lastPathComponent)\n".utf8))
                 try data.write(to: destination)
                 file = destination
             } catch {
-                DiagLog.log("drop audit: fixture write failed")
+                DiagLog.log("file transfer audit: fixture write failed")
             }
         }
     }
@@ -178,8 +193,9 @@ struct PDFReaderWindowRequest: Codable, Hashable {
     static let sceneID = "pdf-reader"
     var id = UUID()
     var docSha: String
-    var page: Int
+    var page: Int?
     func documentStartingAtRequestedPage(_ document: DocumentRecord) -> DocumentRecord {
+        guard let page else { return document }
         var result = document
         result.lastPage = min(max(page, 0), max(0, document.pageCount-1))
         result.pageX = 0; result.pageY = 0; result.zoomAuto = true

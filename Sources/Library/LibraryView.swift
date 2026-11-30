@@ -9,6 +9,8 @@ import UIKit
 /// 导入方式:文件选择器(UIKit 文档选择器,asCopy 模式,绕开 iOS 26 fileImporter 问题)。
 struct LibraryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     let store: DocumentStore
 
     @State private var folders: [WorkspaceFolder] = []
@@ -21,6 +23,7 @@ struct LibraryView: View {
     @State private var documents: [DocumentRecord] = []
     @State private var showImporter = false
     @State private var targetingPDFDrop = false
+    @State private var pendingExternalPDFs: [URL] = []
     @State private var originalDocument: DocumentRecord?
     @State private var importingLabel: String?
     @State private var errorMessage: String?
@@ -104,6 +107,8 @@ struct LibraryView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .onOpenURL(perform: enqueueExternalPDF)
+            .onChange(of: showImporter) { _, _ in openNextExternalPDF() }
             .navigationDestination(for: DocumentRecord.self) { doc in
                 ReaderView(doc: doc, store: store)
             }
@@ -616,9 +621,21 @@ struct LibraryView: View {
         return true
     }
 
-    private func importFiles(_ deliveries: AsyncStream<PDFImportDelivery>, label: String) {
+    private func enqueueExternalPDF(_ url: URL) {
+        guard url.isFileURL else { return }
+        pendingExternalPDFs.append(url)
+        openNextExternalPDF()
+    }
+
+    private func openNextExternalPDF() {
+        guard importingLabel == nil, !showImporter, !pendingExternalPDFs.isEmpty else { return }
+        let url = pendingExternalPDFs.removeFirst()
+        importFiles(PDFImportDelivery.borrowedPDF(url), label: url.lastPathComponent, openAfterImport: true)
+    }
+
+    private func importFiles(_ deliveries: AsyncStream<PDFImportDelivery>, label: String, openAfterImport: Bool = false) {
         let store = self.store
-        let destination = selectedFolder
+        let destination = openAfterImport ? nil : selectedFolder
         importingLabel = label
 
         Task { @MainActor in
@@ -632,10 +649,21 @@ struct LibraryView: View {
                 do {
                     let url = try delivery.file.get()
                     let imported = try await Task.detached(priority: .userInitiated) {
-                        try store.importFile(from: url)
+                        try store.importFile(from: url, coordinateExternalRead: openAfterImport)
                     }.value
                     if let destination {
                         try WorkspaceStore(db: store.db).move(docSha: imported.sha256, to: destination)
+                    }
+                    if openAfterImport {
+                        if activeDocument?.sha256 == imported.sha256 || readerJump?.docSha == imported.sha256 {
+                            continue
+                        }
+                        if supportsMultipleWindows, activeDocument != nil || readerJump != nil {
+                            openWindow(id: PDFReaderWindowRequest.sceneID,
+                                       value: PDFReaderWindowRequest(docSha: imported.sha256, page: nil))
+                        } else {
+                            activeDocument = imported
+                        }
                     }
                 } catch {
                     failures.append("\(delivery.name) · \(error.localizedDescription)")
@@ -646,6 +674,7 @@ struct LibraryView: View {
             }
             importingLabel = nil
             reload()
+            openNextExternalPDF()
         }
     }
 

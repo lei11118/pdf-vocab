@@ -75,6 +75,25 @@ final class ReaderRouteUITests:XCTestCase {
         XCTAssertTrue(app.buttons["reader.page-indicator"].waitForExistence(timeout: 15))
     }
 
+    func testOpeningPDFByURLImportsAndShowsReader() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--pdf-open-audit", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let source = app.staticTexts["open-audit-source"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 15))
+        let address = try XCTUnwrap(source.value as? String)
+        let file = try XCTUnwrap(URL(string: address))
+        let title = file.deletingPathExtension().lastPathComponent
+        XCTAssertFalse(app.staticTexts[title].exists)
+
+        app.open(file)
+        let page = app.buttons["reader.page-indicator"]
+        XCTAssertTrue(page.waitForExistence(timeout: 25))
+        attachAuditScreenshot("reader-opened-from-pdf-url", app: app)
+        app.buttons["返回文档库"].tap()
+        XCTAssertTrue(app.buttons.containing(.staticText, identifier: title).firstMatch.waitForExistence(timeout: 15))
+    }
+
     func testContextAndDictionaryShareScrollableSurfaces() {
         let app = XCUIApplication()
         app.launchArguments = ["--context-display-audit","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]

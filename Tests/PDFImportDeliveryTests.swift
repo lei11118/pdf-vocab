@@ -5,6 +5,38 @@ import XCTest
 
 final class PDFImportDeliveryTests: XCTestCase {
     @MainActor
+    func testExternalOpenPreservesOriginalAndUsesExistingPDFIdentity() async throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("External Source.pdf")
+        var data = HumanReadingAuditFixture.nativePDF()
+        data.append(Data("\n% \(UUID().uuidString)\n".utf8))
+        try data.write(to: url)
+
+        let store = DocumentStore(db: try AppDatabase(url: folder.appendingPathComponent("library.sqlite")))
+        var opened: DocumentRecord?
+        for await delivery in PDFImportDelivery.borrowedPDF(url) {
+            XCTAssertNil(delivery.cleanupURL)
+            let file = try delivery.file.get()
+            let imported = try await Task.detached {
+                try store.importFile(from: file, coordinateExternalRead: true)
+            }.value
+            XCTAssertEqual(imported.title, "External Source")
+            opened = imported
+        }
+        let document = try XCTUnwrap(opened)
+        defer { try? store.delete(document) }
+        let expected = ReadingState(page: 1, pageX: 0.2, pageY: 0.3, zoom: 2, zoomAuto: false)
+        try store.saveReadingState(expected, for: document.sha256)
+        let reopened = try store.importFile(from: url, coordinateExternalRead: true)
+        XCTAssertEqual(reopened.sha256, document.sha256)
+        XCTAssertEqual(reopened.readingState, expected)
+        XCTAssertEqual(try Data(contentsOf: url), data)
+    }
+
+    @MainActor
     func testProviderCopySurvivesDeliveryAndImportsWithoutRemovingSource() async throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

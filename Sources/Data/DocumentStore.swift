@@ -85,7 +85,7 @@ struct DocumentStore: Sendable {
     /// 导入一个 PDF 文件(来自文件选择器)。
     /// 同一文件重复导入时返回已有记录(保留阅读进度)。
     @discardableResult
-    func importFile(from url: URL) throws -> DocumentRecord {
+    func importFile(from url: URL, coordinateExternalRead: Bool = false) throws -> DocumentRecord {
         let fm = FileManager.default
         let scratch = try scratchDirectory()
         let staged = scratch.appendingPathComponent(UUID().uuidString + ".pdf")
@@ -95,7 +95,11 @@ struct DocumentStore: Sendable {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
-            try fm.copyItem(at: url, to: staged)
+            if scoped || coordinateExternalRead {
+                try Self.copyCoordinatedFile(from: url, to: staged)
+            } else {
+                try fm.copyItem(at: url, to: staged)
+            }
         } catch {
             throw ImportError.cannotRead(error)
         }
@@ -197,6 +201,17 @@ struct DocumentStore: Sendable {
     }
 
     // MARK: - Helpers
+
+    static func copyCoordinatedFile(from source: URL, to destination: URL) throws {
+        var coordinationError: NSError?
+        var result: Result<Void, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { readable in
+            result = Result { try FileManager.default.copyItem(at: readable, to: destination) }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        try result.get()
+    }
 
     func scratchDirectory() throws -> URL {
         let fm = FileManager.default

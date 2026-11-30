@@ -7,6 +7,13 @@ struct PDFImportDelivery: Sendable {
     let file: Result<URL, any Error>
     let cleanupURL: URL?
 
+    static func borrowedPDF(_ url: URL) -> AsyncStream<Self> {
+        AsyncStream { continuation in
+            continuation.yield(Self(name: url.lastPathComponent, file: .success(url), cleanupURL: nil))
+            continuation.finish()
+        }
+    }
+
     static func pickedCopies(_ urls: [URL]) -> AsyncStream<Self> {
         AsyncStream { continuation in
             for url in urls {
