@@ -18,12 +18,12 @@ on:
         required: false
         default: false
       human_reading_only:
-        description: "Run only the searchable-PDF math and live translation/OCR UI audits"
+        description: "Run only the searchable PDF, link, translation and OCR UI audits"
         type: boolean
         required: false
         default: false
       reading_tools_only:
-        description: "Run the formula circle and natural reading group regressions"
+        description: "Run reader tools and natural reading group regressions"
         type: boolean
         required: false
         default: false
@@ -62,10 +62,6 @@ jobs:
             https://assets.openstax.org/oscms-prodcms/media/documents/CalculusVolume1-OP.pdf \
             --output "$fixture"
           printf '202c86537285adf7e5abeb64057c39ee7333ad8c8473b6dd6a9ddf3e72443286  %s\n' "$fixture" | shasum -a 256 -c -
-          fixture=Tests/Fixtures/ParticleMechanics-arxiv-v1.pdf
-          curl --fail --silent --show-error --location --retry 3 --max-time 60 \
-            https://arxiv.org/pdf/2602.07577v1 --output "$fixture"
-          printf '71d9df8372405c5bc9af21eece3933514e18ce120e2c2562d7ee4b3afb8cc1bf  %s\n' "$fixture" | shasum -a 256 -c -
       - name: Generate project
         run: |
           brew install xcodegen
@@ -120,10 +116,6 @@ jobs:
           elif [ "${{ inputs.reading_tools_only }}" = "true" ]; then
             TEST_ARGS=(
               -only-testing:PdfVocabTests/ReadingPhraseGrouperTests
-              -only-testing:PdfVocabTests/MathCircleTests
-              -only-testing:PdfVocabTests/MathReadingTests
-              -only-testing:ReaderRouteUITests/ReaderRouteUITests/testPiecewiseCirclePreservesBothRowsAndSelectsTheConditionSymbol
-              -only-testing:PdfVocabTests/NativeFractionLayoutTests
               -only-testing:PdfVocabTests/LayoutBlockContextBuilderTests
               -only-testing:PdfVocabTests/ContextOCRSelectionTests
               -only-testing:PdfVocabTests/LocalContextTranslationTests
@@ -138,11 +130,9 @@ jobs:
               -only-testing:PdfVocabTests/InteractionPolishTests/testContextModeCoordinatorRoutesWordAndWholeTokenDragToSymbol
               -only-testing:PdfVocabTests/InteractionPolishTests/testHoverBubbleHostsLongContextAndDictionaryInOneScrollableSurface
               -only-testing:PdfVocabTests/InteractionPolishTests/testTranslationPrefetchStopsSamplingWhenCancelledMidViewport
+              -only-testing:ReaderRouteUITests/ReaderRouteUITests/testReaderFunctionsStayInDocumentInBothModes
               -only-testing:ReaderRouteUITests/ReaderRouteUITests/testPDFScrollsWithSidebarSearchOpenInBothModes
               -only-testing:ReaderRouteUITests/ReaderRouteUITests/testResizeAcrossCapsuleThresholdAndKeepArcAnchoredWithSelectionBarOpen
-              -only-testing:ReaderRouteUITests/ReaderRouteUITests/testSchrodingerCircleShowsOriginalAndExactEquationThenSelectsDerivative
-              -only-testing:ReaderRouteUITests/ReaderRouteUITests/testFormulaCircleToolUsesOriginalCropAndPreservesFractionDetail
-              -only-testing:ReaderRouteUITests/ReaderRouteUITests/testSchrodingerCirclePreservesRasterWithoutFlatteningFractions
             )
             XCODEBUILD_ARGS=(-parallel-testing-enabled NO)
           elif [ "${{ inputs.human_reading_only }}" = "true" ]; then
@@ -153,9 +143,6 @@ jobs:
             fi
             TEST_ARGS=(
               -only-testing:ReaderRouteUITests/ReaderRouteUITests/testHumanReadingAuditUsesLiveReaderDictionaryAndLinks
-              -only-testing:ReaderRouteUITests/ReaderRouteUITests/testFormulaCircleToolUsesOriginalCropAndPreservesFractionDetail
-              -only-testing:ReaderRouteUITests/ReaderRouteUITests/testSchrodingerCircleShowsOriginalAndExactEquationThenSelectsDerivative
-              -only-testing:ReaderRouteUITests/ReaderRouteUITests/testSchrodingerCirclePreservesRasterWithoutFlatteningFractions
               -only-testing:ReaderRouteUITests/ReaderRouteUITests/testHumanReadingAuditUsesLiveTranslationSearchZoomLayoutAndVisionOCR
             )
             XCODEBUILD_ARGS=(-parallel-testing-enabled NO)

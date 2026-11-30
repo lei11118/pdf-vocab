@@ -19,23 +19,6 @@ enum HumanReadingAuditFixture {
         }
 
         let temporaryDirectory = FileManager.default.temporaryDirectory
-        if ProcessInfo.processInfo.arguments.contains("--human-reading-audit-piecewise") {
-            let url = temporaryDirectory.appendingPathComponent("Piecewise-audit.pdf")
-            defer { try? FileManager.default.removeItem(at: url) }
-            try piecewisePDF().write(to: url, options: .atomic)
-            _ = try store.importFile(from: url)
-            return
-        }
-        if ProcessInfo.processInfo.arguments.contains("--human-reading-audit-schrodinger") {
-            for raster in [false, true] {
-                let url = temporaryDirectory.appendingPathComponent(
-                    raster ? "Schrodinger-audit-raster.pdf" : "Schrodinger-audit-native.pdf")
-                defer { try? FileManager.default.removeItem(at: url) }
-                try schrodingerPDF(raster: raster).write(to: url, options: .atomic)
-                _ = try store.importFile(from: url)
-            }
-            return
-        }
         let nativeURL = temporaryDirectory.appendingPathComponent("Human-reading-audit-text.pdf")
         let scanURL = temporaryDirectory.appendingPathComponent("Human-reading-audit-scan.pdf")
         defer {
@@ -49,27 +32,6 @@ enum HumanReadingAuditFixture {
         _ = try store.importFile(from: scanURL)
     }
 
-    static let piecewisePageRegion = CGRect(x: 120, y: 417, width: 250, height: 70)
-
-    static func piecewisePDF() -> Data {
-        UIGraphicsPDFRenderer(bounds: pageBounds).pdfData { context in
-            context.beginPage()
-            func draw(_ text: String, _ x: CGFloat, _ y: CGFloat, size: CGFloat = 24) {
-                let font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
-                (text as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: font])
-            }
-            draw("f(x)=", 140, 335)
-            draw("⎧", 217, 314)
-            draw("⎨", 217, 334)
-            draw("⎩", 217, 354)
-            draw("3x+1", 237, 318)
-            draw("x≥2", 322, 318)
-            draw("x", 237, 350)
-            draw("2", 251, 345, size: 17)
-            draw("x<2", 322, 350)
-        }
-    }
-
     static func nativePDF() -> Data {
         let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
         let text = renderer.pdfData { context in
@@ -79,17 +41,6 @@ enum HumanReadingAuditFixture {
             ("function relates input to output." as NSString).draw(at: CGPoint(x: 54, y: 116), withAttributes: attributes)
             ("classroom" as NSString).draw(at: CGPoint(x: 54, y: 224), withAttributes: attributes)
             ("E=mc²" as NSString).draw(at: CGPoint(x: 54, y: 338), withAttributes: attributes)
-            ("α + β = γ" as NSString).draw(at: CGPoint(x: 54, y: 452), withAttributes: attributes)
-            // Keep both compact text rows close to a real stroked rule in an isolated page area.
-            ("73" as NSString).draw(at: CGPoint(x: 394, y: 544), withAttributes: attributes)
-            ("91" as NSString).draw(at: CGPoint(x: 394, y: 592), withAttributes: attributes)
-            context.cgContext.saveGState()
-            context.cgContext.setStrokeColor(UIColor.black.cgColor)
-            context.cgContext.setLineWidth(1.2)
-            context.cgContext.move(to: CGPoint(x: 376, y: 588))
-            context.cgContext.addLine(to: CGPoint(x: 452, y: 588))
-            context.cgContext.strokePath()
-            context.cgContext.restoreGState()
             context.beginPage()
             ("Internal link destination" as NSString).draw(at: CGPoint(x: 54, y: 116), withAttributes: attributes)
             ("Second page remains readable" as NSString).draw(at: CGPoint(x: 54, y: 224), withAttributes: attributes)
@@ -123,7 +74,6 @@ enum HumanReadingAuditFixture {
             ("OCR classroom marker" as NSString).draw(at: CGPoint(x: 120, y: 420), withAttributes: attributes)
             ("scan function" as NSString).draw(at: CGPoint(x: 120, y: 640), withAttributes: attributes)
             ("This page is raster" as NSString).draw(at: CGPoint(x: 120, y: 860), withAttributes: attributes)
-            ("17 + 9 = 26" as NSString).draw(at: CGPoint(x: 120, y: 1250), withAttributes: attributes)
         }
         guard let bitmap = image.cgImage else { return Data() }
         return UIGraphicsPDFRenderer(bounds: pageBounds).pdfData { context in
@@ -133,66 +83,6 @@ enum HumanReadingAuditFixture {
             context.cgContext.scaleBy(x: 1, y: -1)
             context.cgContext.draw(bitmap, in: pageBounds)
             context.cgContext.restoreGState()
-        }
-    }
-
-    /// Redrawn from OpenStax University Physics Vol. 3, equation 7.23.
-    /// These are separate vector rule and text objects, independent of the recognition parser.
-    static let schrodingerPageRegion = CGRect(x: 54, y: 465, width: 465, height: 58)
-
-    static func schrodingerPDF(raster: Bool) -> Data {
-        let region = schrodingerPageRegion
-        let midline = pageBounds.maxY - region.midY
-        func draw(_ context: CGContext) {
-            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 23)]
-            var x = region.minX + 8
-            func inline(_ text: String) {
-                let string = text as NSString
-                string.draw(at: CGPoint(x: x, y: midline - 15), withAttributes: attributes)
-                x += string.size(withAttributes: attributes).width
-            }
-            func fraction(_ numerator: String, _ denominator: String) {
-                let top = numerator as NSString
-                let bottom = denominator as NSString
-                let topWidth = top.size(withAttributes: attributes).width
-                let bottomWidth = bottom.size(withAttributes: attributes).width
-                let barWidth = max(topWidth, bottomWidth) + 4
-                x += 3
-                top.draw(at: CGPoint(x: x + (barWidth - topWidth) / 2, y: midline - 30),
-                         withAttributes: attributes)
-                bottom.draw(at: CGPoint(x: x + (barWidth - bottomWidth) / 2, y: midline + 2),
-                            withAttributes: attributes)
-                context.setStrokeColor(UIColor.black.cgColor)
-                context.setLineWidth(1)
-                context.move(to: CGPoint(x: x, y: midline))
-                context.addLine(to: CGPoint(x: x + barWidth, y: midline))
-                context.strokePath()
-                x += barWidth + 3
-            }
-            inline("−")
-            fraction("ℏ²", "2m")
-            fraction("∂²Ψ(x,t)", "∂x²")
-            inline("+ U(x,t)Ψ(x,t) = iℏ")
-            fraction("∂Ψ(x,t)", "∂t")
-        }
-        let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
-        guard raster else {
-            return renderer.pdfData { context in
-                context.beginPage()
-                draw(context.cgContext)
-            }
-        }
-        let bitmap = UIGraphicsImageRenderer(size: pageBounds.size).image { context in
-            UIColor.white.setFill()
-            context.fill(pageBounds)
-            draw(context.cgContext)
-        }.cgImage
-        guard let bitmap else { return Data() }
-        return renderer.pdfData { context in
-            context.beginPage()
-            context.cgContext.translateBy(x: 0, y: pageBounds.height)
-            context.cgContext.scaleBy(x: 1, y: -1)
-            context.cgContext.draw(bitmap, in: pageBounds)
         }
     }
 }

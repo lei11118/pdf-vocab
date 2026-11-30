@@ -8,9 +8,6 @@ struct SelectionInfo: Equatable {
     var primaryTerm: String
     /// Present only when the local context-reading mode routed native PDF text.
     var contextual: ContextualSelection? = nil
-    /// A result produced by the formula circle tool.
-    var mathReadingResult: MathReadingResult? = nil
-    var mathSourceImage: UIImage? = nil
 }
 
 /// 阅读会话句柄:让 SwiftUI 侧在任意时刻取到协调器(保存阅读位置等)。
@@ -36,7 +33,6 @@ struct PDFKitView: UIViewRepresentable {
     var onHoverUpdate: ((String, String, CGPoint, ContextualSelection?) -> Void)? = nil
     var onHoverEnd: (() -> Void)? = nil
     var markMode: Bool = false
-    var onFormulaCircleOutcome: ((String?) -> Void)? = nil
     var contextReadingEnabled: Bool = false
     var contextReadingGeneration: Int = 0
     var contextOCRPage: ContextOCRPage? = nil
@@ -71,7 +67,6 @@ struct PDFKitView: UIViewRepresentable {
         coordinator.onHoverUpdate = onHoverUpdate
         coordinator.onHoverEnd = onHoverEnd
         coordinator.markMode = markMode
-        coordinator.onFormulaCircleOutcome = onFormulaCircleOutcome
         coordinator.contextReadingEnabled = contextReadingEnabled
         coordinator.contextReadingGeneration = contextReadingGeneration
         coordinator.toolSession = toolSession
@@ -164,7 +159,6 @@ struct PDFKitView: UIViewRepresentable {
         context.coordinator.onHoverUpdate = onHoverUpdate
         context.coordinator.onHoverEnd = onHoverEnd
         context.coordinator.setMarkMode(markMode)
-        context.coordinator.onFormulaCircleOutcome = onFormulaCircleOutcome
         context.coordinator.toolSession = toolSession
         context.coordinator.onPencilSqueeze = onPencilSqueeze
         context.coordinator.onFocusToggle = onFocusToggle

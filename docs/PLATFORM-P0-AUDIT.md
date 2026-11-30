@@ -12,7 +12,7 @@
 | 书写 | PDF 笔迹独立按页存储，标记工具、画笔与尺子、撤销重做、合成导出。入口在 Sources/Reader/Ink、Pencil、AnnotatedPDFExporter.swift。 | 阅读器、节点和独立笔记尚无统一内容对象。高帧率真机、Pencil 延迟、识别并保留原笔迹需要独立验收。 |
 | 科学记忆 | Sources/Anki 支持词卡导出，生词本有分组、释义和来源。 | 缺独立的训练空间、材料/调度/历史数据与各能力维度。复用来源链接，调度记录不复制知识正文。 |
 | 文件 | Sources/Data/DocumentStore.swift 将 PDF 复制进沙盒，以 SHA-256 去重并保留阅读副本。Sources/Library 有工作区文件夹与系统选择器。 | 分享扩展、跨 App 文件拖放、授权文件夹、组合规则、来源变更和投送尚未接通。副本的字节身份要和用户工作区身份分别记录。 |
-| 识别与搜索 | Vision OCR、PDF 词级/字符级映射、部分公式结构与源图保留、文档内搜索。入口在 Sources/OCR、Sources/ContextReading、Sources/Reader/ReaderSearchSheet.swift。 | 统一索引、全局跨资产检索和可替换识别接口缺失。表格、图表、手写内容与跨语种要用独立金标评估，当前公式样例无法代表整体识别率。 |
+| 识别与搜索 | Vision OCR、PDF 词级/字符级映射、文档内搜索。入口在 Sources/OCR、Sources/ContextReading、Sources/Reader/ReaderSearchSheet.swift。 | 统一索引、全局跨资产检索和可替换识别接口缺失。表格、图表、手写内容与跨语种要用独立金标评估。 |
 
 ## 存储与风险
 
@@ -26,9 +26,8 @@
 
 ## 验证基线
 
-- [7cfd5df 全量模拟器回归](https://github.com/lei11118/pdf-vocab/actions/runs/46245516463) 通过 357 项单元与集成和 14 项界面测试，9 项原始 PDF 用例在[专项回归](https://github.com/lei11118/pdf-vocab/actions/runs/46245354300)通过。该基线覆盖纯图片公式圈选、长算式结构重建、符号点选与侧栏滚动，适用于已测文档和操作。
 - [cf065e9 单元与集成回归](https://github.com/lei11118/pdf-vocab/actions/runs/46248014540) 通过 358 项，9 项原始 PDF 用例依赖专项 fixture。已验证缓存跳过引擎、悬浮消失触发取消和译文身份隔离。安装语言包后的真实译文质量与首显延迟需要真机证据。
-- 真机验收与质量分别按选区反馈 p95、OCR 字符错误率、Token 边界、公式结构、手写、表格、语境和搜索召回率记录。贯穿整个产品的物理教材任务仍需串联阅读、翻译、手写、人工图谱、记忆和导出。
+- 真机验收与质量分别按选区反馈 p95、OCR 字符错误率、Token 边界、手写、表格、语境和搜索召回率记录。贯穿整个产品的物理教材任务仍需串联阅读、翻译、手写、人工图谱、记忆和导出。
 
 ## P1 实施顺序
 

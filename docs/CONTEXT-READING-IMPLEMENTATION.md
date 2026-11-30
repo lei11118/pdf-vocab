@@ -1,28 +1,21 @@
-# ★标记★ iPadOS 26 语境 Token 与数学识别实施现状
+# ★标记★ iPadOS 26 语境 Token 阅读实施记录
 
-## 当前状态（暂定，2026-11-17；验收未完成）
+## 2026-11-17 历史验证
 
-- **当前代码**：source head `180fb23a71848549c3e16d2cf6eb4d4b9d357842` 对 PDF 文字层堆叠公式选区的两侧分别比较邻接 glyph；代码不含模型。多级分数与真实设备行为尚未验证。
-- **当前 beta IPA 已核验**：build-ipa run [44009880216](https://github.com/lei11118/pdf-vocab/actions/runs/44009880216) 成功，提交 `180fb23a71848549c3e16d2cf6eb4d4b9d357842`；52,827,480 bytes，SHA-256 `CDC957E9B01BF29D5D56676E3D63954A529FAB55258609ACCD5166B7EA26A04C`。包审计确认 CRC 63、ARM64、unsigned、无模型权重，minimum iOS 26.0、v0.73.0 / build 124。
-- **精确候选验证**：未打包候选 `90505614179ff463b62a4131818d132910dc0591` 的 unit run [44045922911](https://github.com/lei11118/pdf-vocab/actions/runs/44045922911) 执行 329 项，仅 `NativeMathPressSelectionTests.swift:135` 的冷启动首个 `E` 选区失败；此前 contextual no-result regression 通过。UI run [44045924779](https://github.com/lei11118/pdf-vocab/actions/runs/44045924779) 通过 live fallback/search/zoom/layout/OCR 用例，但 `testHumanReadingAuditUsesLiveReaderDictionaryAndMath` 再次在首次公式长按的 `ReaderRouteUITests.swift:575` 失败。[UIReview artifact 14311394562](https://github.com/lei11118/pdf-vocab/actions/runs/44045924779/artifacts/14311394562) 含截图、reader gesture log 与 audit snapshot；gesture log 记录 raw center `(279.48175, 622.286)`、touch `(279.50, 622.50)`，无移动，选中词为 `E`。提交 `6529525` 增加 opt-in vector stroke geometry；相关测试尚未运行，且未接入 Reader path。当前不作验收结论。
+- **当时的 beta IPA 已核验**：build-ipa run [44009880216](https://github.com/lei11118/pdf-vocab/actions/runs/44009880216) 成功，提交 `180fb23a71848549c3e16d2cf6eb4d4b9d357842`；52,827,480 bytes，SHA-256 `CDC957E9B01BF29D5D56676E3D63954A529FAB55258609ACCD5166B7EA26A04C`。包审计确认 CRC 63、ARM64、unsigned、无模型权重，minimum iOS 26.0、v0.73.0 / build 124。
 
 ## 历史候选与独立观察（不代表当前 head 验收）
 
-- `b964a40` 的原生文字层单行数学选区用现有 Coordinator 提取受限相邻 glyph，并在重复选择时回到精确 glyph；原生数学单元测试与虚拟 AX 测试是分开的覆盖项。UI 测试驱动提交 `031b96d` 只调整设置开关驱动，不含运行时功能改动。
 - 上一 beta IPA：build-ipa run [44005756726](https://github.com/lei11118/pdf-vocab/actions/runs/44005756726)，提交 `b964a40d047d3476e04b65879efec3abdc6d1757`，52,824,482 bytes，SHA-256 `FF4AD11E937977462025BBE9F8A9C275184ABF490EDB1708F427227C3EC5A4D1`；审计为 CRC 63、ARM64、unsigned、无模型资源。
-- Unit run [44005764496](https://github.com/lei11118/pdf-vocab/actions/runs/44005764496) 对应 `b964a40`，327 项中 7 项断言失败：`E=mc²` 全选后重复选 `m`、再选 `²` 通过；空格版 `F=ma` 右边缘与链接保护通过；堆叠公式被错误接纳、含小数公式行未识别，另有 5 项 hosted SwiftUI 视觉/AX 断言失败。
 - UI run [44006138523](https://github.com/lei11118/pdf-vocab/actions/runs/44006138523) 对应 `031b96d`，0/2；两项测试中语境设置都保持关闭。截图与 AX tree 显示整行带 `Switch` 标签，其内可见原生 Switch 未命名。这是模拟器 UI/AX 观测，不据此断言功能本身失败。
 - 更早 IPA：run [43862235830](https://github.com/lei11118/pdf-vocab/actions/runs/43862235830)，提交 `744711e`，52,821,015 bytes，SHA-256 `0BE548D0BE3AB48D6488104F483E8078A719387808D4D2BD2B6AC9FE8055EEF5`。前序 unit run [43862129259](https://github.com/lei11118/pdf-vocab/actions/runs/43862129259) 为 326 项中 8 项断言失败；UI run [43862129200](https://github.com/lei11118/pdf-vocab/actions/runs/43862129200) 为 1/2，数学开关未变为 true，模拟器英语到简体中文翻译 unsupported，界面显示 `语境：无` 并回退词典。
 - PDF 页容量只读计数：article 共 15 页，第 15 页最多 22 个 links；OpenStax 第 871 页 205 个、第 872 页 216 个。均为每 PDF 页计数，不是视口；此前 outline 上限不能证明视口计数，真机滚动改善未验证，个人源文件路径未记录。
-- 原 PDF 公式裁剪：3 个固定对照公式重复运行 4 次，输入保持不变，仅根式尺寸调整。PP-FormulaNet_plus-S 的分数与偏导结果数学上对齐；分段函数有两条件但多花括号和句点；根式基线含无效 token 且漏等号，放大 1.5 倍后数学内容正确但多尾随句点，其他根式处理仍错误。样本不支持通用准确率或设备速度结论；模型未打包进 IPA，原 PDF 和裁剪内容/绝对路径未纳入仓库跟踪文档。
 
 > 以下为 2026-11-10 的历史快照，不代表当前可用包或当前验收状态。
 > 历史测试包：v0.73.0 / build 124，来自 [build-ipa run 42835838852](https://github.com/lei11118/pdf-vocab/actions/runs/42835838852)，构建提交 `5b53f90c375cab7c48cfe1c042c613f1ac99b50c`；IPA 为 52,793,598 bytes，SHA-256 `dc65812aef2ddafd824418d86cca49e9a6d8945ddd0fb822fbd76d018f536402`。独立包审计确认 CRC 63、arm64、0.73.0/build 124、minimum iOS 26.0，且不含模型。
 > 本次词组翻译增量：普通词与词组悬浮气泡尚无语境译文时启动语境任务；词组词库无中文时保留有标签的构成词中文释义与词性；成员选择沿用可验证的词组语境并维持单词选区，编辑栏翻译保留当前语境卡；缺组标记时安全回退至成员对齐。
 > 测试状态：初次 unit run [42835753866](https://github.com/lei11118/pdf-vocab/actions/runs/42835753866) 的 308 项中 1 项因 fixture 预期文本多含一个 `n` 而失败；修正后的 test run [42838868645](https://github.com/lei11118/pdf-vocab/actions/runs/42838868645)（head `9d8ffce`）308/308 通过，0 failures，`TEST SUCCEEDED`。同 app SHA 的 full run [42835781136](https://github.com/lei11118/pdf-vocab/actions/runs/42835781136) 仍记录为 workflow failure：308 项单元/集成中同一 fixture 断言失败，但 9/9 UI 通过。`9d8ffce` 只修正测试 fixture，`Sources/`、`Resources/` 与 `project.yml` 相对 app SHA `5b53f90` 未变；目前尚无在修正 fixture 后重跑的 full workflow。
 > 上一候选 focused UI [test-ink run 42819124823](https://github.com/lei11118/pdf-vocab/actions/runs/42819124823) 在提交 `45cd4b2` 上 2/2 通过；该候选的 full [run 42819134564](https://github.com/lei11118/pdf-vocab/actions/runs/42819134564) 为 301/301 单元与集成、9/9 UI 通过，不代表当前 `5b53f90` 候选。
-> 独立模型资格 [run 42603665321](https://github.com/lei11118/pdf-vocab/actions/runs/42603665321) 已完成：真实 CPU 推理 5/5 输出到 EOS，但严格空白归一化匹配为 0/5，资格失败；模型未集成进 app。物理 iPad/Pencil、真实 Apple Translation 译义金标和整本 OCR 仍待验证。
-> 设计来源：`pdf-vocab：iPadOS 26 语境 Token 与数学表达式智能阅读系统`。设计文档描述目标，不证明功能已实现。
 
 ## 历史增量状态（截至2026-11-10；当时的新 IPA 已核验，词组翻译测试仍进行中）
 
@@ -31,18 +24,16 @@
 - **本次词组翻译增量**：普通词与词组悬浮气泡尚无语境译文时启动语境任务；词组词库无中文时保留有标签的构成词中文释义与词性。成员选择沿用可验证词组语境，同时保持单词选区；编辑栏翻译保留当前语境卡；遇到缺组标记则安全回退至成员对齐。
 - **Unit**：初次 [run 42835753866](https://github.com/lei11118/pdf-vocab/actions/runs/42835753866) 的 308 项中 1 项因测试 fixture 预期文本多含一个 `n` 而失败；修正后的 run [42838868645](https://github.com/lei11118/pdf-vocab/actions/runs/42838868645)，head `9d8ffce`，308/308 通过（0 failures，`TEST SUCCEEDED`）。该修正只涉及测试 fixture，app 的 `Sources/`、`Resources/` 与 `project.yml` 未变。
 - **Full CI**：app SHA 的 [run 42835781136](https://github.com/lei11118/pdf-vocab/actions/runs/42835781136) workflow failure，原因是旧 fixture 断言；308 项单元/集成中有 1 项失败，9 项 UI 测试 9/9 通过。fixture 修正后尚无新的 full workflow 结果。
-- **上一候选 focused UI**：提交 `45cd4b2` 的 [run 42819124823](https://github.com/lei11118/pdf-vocab/actions/runs/42819124823) 为 2/2 通过，公式拖选及交互通过；另一用例系统英语→简体中文仍为 unsupported、实际译文未验证，Vision OCR 路径通过。该结果不是当前 app SHA `5b53f90` 的测试结论。
-- **数学文本**：使用 SwiftMath 将强数学信号文本解析为 LaTeX 与结构 AST，词典区分易混字母、运算符和希腊字形。`mathEnabled` 默认关闭，并受语境阅读总开关约束。它不是图片公式识别，也不保证 PDF/OCR 数学字符识别准确。
+- **上一候选 focused UI**：提交 `45cd4b2` 的 [run 42819124823](https://github.com/lei11118/pdf-vocab/actions/runs/42819124823) 为 2/2 通过。其中一个用例系统英语→简体中文仍为 unsupported、实际译文未验证，Vision OCR 路径通过。该结果不是当前 app SHA `5b53f90` 的测试结论。
 - **持久缓存**：GRDB v16 的 `context_translation_payload` 按文档/源文本/Token 与短语范围、语言对、backend（含系统版本）、上下文算法与快照 schema 形成身份；LRU 总上限 16 MiB、单 payload 256 KiB。
 - **Reader 测试证据**：`ReaderRouteUITests` 用合成 searchable-native 与 raster-only PDF 走真实 Reader/DocumentStore 交互路径；合成 raster 通过现有 Vision OCR。它与真实 IELTS 两行裁剪 OCR (`RealScanContextTests`) 及 OpenStax 文字层 PDFKit 选择 (`RealPDFSelectionTests`) 分开统计，不能相互替代或外推到整本精度。
-- **G4 与模型**：当前仅有合成构造的 spans/marker attributes 与指标算术测试；真实人工标注译义 gold 集尚未建立，数学合成公式 expected 值不属于 G4 译义 gold。真实 Apple Translation 译义与 Token 对齐仍需核验。独立模型资格 [run 42603665321](https://github.com/lei11118/pdf-vocab/actions/runs/42603665321) 在真实 CPU 上 5/5 样本均生成到 EOS，但严格空白归一化匹配 0/5，run 失败；模型保持未集成，不代表 app 支持数学模型或公式图像 OCR。
-- **待验收**：修正 fixture 后的 unit run `42838868645` 已 308/308 通过；full run `42835781136` 仍保留为 workflow failure（308 项中旧 fixture 断言 1 项失败、9/9 UI 通过），尚无 fixture 修正后的 full workflow 结论。真实 iPad/Pencil 行为尚未验证；系统对英语→简体中文报告 unsupported，实际译文及 Token 对齐金标仍待验证；整本/多文档 OCR 质量、公式图像 OCR 与外部模型集成也未完成。
+- **G4 对齐评估**：当时仅有合成的 spans、marker attributes 与指标计算测试。仍需建立人工标注译义集并核验 Apple Translation 的词义和 Token 对齐。
+- **待验收**：修正 fixture 后的 unit run `42838868645` 已 308/308 通过；full run `42835781136` 仍保留为 workflow failure（308 项中旧 fixture 断言 1 项失败、9/9 UI 通过），尚无 fixture 修正后的 full workflow 结论。真实 iPad/Pencil 行为尚未验证；系统对英语→简体中文报告 unsupported，实际译文及 Token 对齐金标仍待验证；整本/多文档 OCR 质量待验证。
 
 ## 历史失败诊断（上一 build 124 候选）
 
 - 上一 IPA 来自 [build-ipa run 42609989231](https://github.com/lei11118/pdf-vocab/actions/runs/42609989231)，提交 `535d8e3025195026c9ddeeb330d716cb93c0610a`，52,760,873 bytes，SHA-256 `3e8daac4293fe2b9923102004ac98aa5b033c9d08f5ba9cd022297b6c1d4aa22`；新 IPA 已由 run 42819256727 取代。
 - 旧版 [full run 42611063500](https://github.com/lei11118/pdf-vocab/actions/runs/42611063500) 为 301/301 单元与集成测试通过、7/8 UI，通过结果属于旧候选；旧 [unit-only run 42610546878](https://github.com/lei11118/pdf-vocab/actions/runs/42610546878) 为 301/301。
-- 旧 focused [run 42810625318](https://github.com/lei11118/pdf-vocab/actions/runs/42810625318) 的 attempt 1 应用启动超时后被取消；attempt 2 在 head `01f8c2e` 上 1/2 UI 通过，唯一失败为连续拖选完整公式断言。附件 [`70FDC006-3966-4FA5-B9B0-F20402C9FB25.txt`](https://github.com/lei11118/pdf-vocab/actions/runs/42810625318) 记录 raw `(279.50,622.50)` / uptime `643.565525`，首个 `.began` `(359.50,622.50)` / `645.718056`，没有 `.changed`，`.ended` 同点 / `645.825163` 且 `moved=false ended=true`。之后两次独立长按 `²` 再拖动起点句柄均选中 `E=mc²`，数学卡和设置交互无失败。新 focused run `42819124823` 已通过原严格连续拖选断言；旧日志只说明前序模拟器运行状态，不证明物理 iPad 行为。
 
 ## 上一候选归档（v0.72.0 / build 123）
 
@@ -103,9 +94,6 @@ G0-G3 的状态和 run 链接是对应历史 SHA 的记录；G3 描述 v0.71.0 �
 | G2c OCR 原文字符对齐与几何测量 | 已接入 production worker。历史验证包括代码基线 2ff58b0 的纯值 `OCRCharacterAligner`（按 composed grapheme 与原始 UTF-16 对齐，前向/后向 Levenshtein 找出所有最优路径必需的精确配对，超限时拒绝），以及 `.fast` 行 ROI 采集、保守校验与 CoreText gold raster benchmark；unit-only [run 42017762878](https://github.com/lei11118/pdf-vocab/actions/runs/42017762878) 有 141 项 unit 测试通过，含 11 项 refiner 测试。单条合成 Latin 样例 raw 为 `charge + beta 3.2`；14 个可见 glyph 全部得到字符框覆盖，14/14 gold center 落入对应框，mean covered-center error 为 1.39 pt，fallback 为 nil。当前 worker 按需精化单个 block，重新应用缓存前用当前原文、布局和 observations 重验。此前完整 [test-ink run 42144690686](https://github.com/lei11118/pdf-vocab/actions/runs/42144690686) 在 `Sources/ContextReading/SentenceContextBuilder.swift:191` 编译失败：`mappedDisplayRange` 的 `guard isWhitespace(grapheme.surface) else` 分支追加 index 后能够落出，违反 Swift `guard` 的退出要求。提交 `4b84593` 将该分支改为 `if !isWhitespace(grapheme.surface)`，同时保留缺失映射立即返回 `nil`。修正后的完整 [test-ink run 42146019076](https://github.com/lei11118/pdf-vocab/actions/runs/42146019076) 成功：175 项单元/集成测试、5 项 UI 测试均零失败，`SentenceContextBuilderTests` 的 7 项测试通过；同 SHA 的 [build-ipa run 42146414284](https://github.com/lei11118/pdf-vocab/actions/runs/42146414284) 成功，版本 v0.70.0 / build 118。 | v15 将派生字符几何与准确词级基础页分开，32 MiB 总预算、1 MiB 单条上限；缓存不覆写原文或旧词框。Composer 对连通 token 组原子升级，缺少必要几何时保留基础词框回退。Reader 的取消、请求去重和 pin 生命周期接入当前页精化。`.verifiedCharacter` 表示通过原文身份与完整几何检查，不承诺像素精度。历史 benchmark 仅为单条合成样例，不能代表真实照片。该历史 G2c 基线未做真实 iPad/Pencil 验证；“句子候选未接入 UI”和“G3 UI、语言包流程待实现”仅描述旧版本，不适用于当前增量。Apple Vision 的 [`VNRecognizedText.boundingBox(for:)`](https://developer.apple.com/documentation/vision/vnrecognizedtext/boundingboxforrange%3Aerror%3A?language=objc) 文档说明 accurate 框为词级、fast 框为字符级，且边框不保证像素精确。 |
 | G3 系统 Token 对齐 | 单 Token 语境卡已接线；CI 通过，真机待验收 | 当前候选只对完整 context 的单 Token 语境卡请求系统对齐；悬浮预览和小胶囊保留词典释义，多词选区沿用旧整句卡。`build-ipa` run 42182468504 成功；`test-ink` run 42182468786 在同 SHA 上通过（223 项 unit/integration + 6 项 UI，零失败）。6 项 UI 为既有导航/布局/手势回归，不验证本次 SwiftUI TranslationSession 候选流程。 | 当前候选服务只有内存缓存，GRDB 持久化未做；OCR 跨行、系统 attributed-token 候选校对、金标 precision/recall/F1 与 iPadOS 26.4+ 真机验证待完成。 |
 | G4 词/短语对齐质量评测 | 未完成 | 需要建立人工标注金标集并报告 precision、recall、F1；系统返回候选不能代替词义校对。 |
-| G5 数学文本与结构 AST | Unicode 数学文本解析有历史单测证据；当前候选 full UI 的 9 项测试均通过，真机待验收 | 当前 SHA `5b53f90` 的 full run `42835781136` 有 9/9 UI 通过；整体 workflow 因 308 项单元/集成中的 1 项词组 fixture 预期值失败。修正后的 unit run `42838868645` 为 308/308 通过；真实 iPad/Pencil 尚未验证。 |
-| G6 数学图像识别候选 | 独立 Core ML 候选实测未通过；未集成 | [模型资格 run 42603665321](https://github.com/lei11118/pdf-vocab/actions/runs/42603665321) 在真实 CPU 推理中五个合成公式均生成到 EOS，但严格空白归一化匹配为 0/5，资格失败。公式图片 OCR 未接入 app，结果不证明真实公式识别质量。 |
-| G7 外部模型 | 未开放，未完成 | 候选只做独立资格评估；模型权重、推理 runtime 与模型导入均未集成到 app/IPA。导入、安全、卸载及设备验证仍未完成。 |
 | G8 发布验收 | 当前 IPA 已构建；修正后的 unit 全通过，原 full workflow 因旧 fixture 断言失败（UI 9/9 通过）；真机待验收 | 当前 [build-ipa run 42835838852](https://github.com/lei11118/pdf-vocab/actions/runs/42835838852) 的 v0.73.0 / build 124 IPA 已核验，SHA `5b53f90c375cab7c48cfe1c042c613f1ac99b50c`、52,793,598 bytes、SHA-256 `dc65812aef2ddafd824418d86cca49e9a6d8945ddd0fb822fbd76d018f536402`，CRC 63、arm64、无模型。Full [run 42835781136](https://github.com/lei11118/pdf-vocab/actions/runs/42835781136) 的 308 项单元/集成有 1 项旧 fixture 失败、9/9 UI 通过；修正后的 unit run [42838868645](https://github.com/lei11118/pdf-vocab/actions/runs/42838868645) 为 308/308 通过。 | fixture 修正后的 full workflow 结果、真实 iPad/Pencil 行为、实际 Translation 译义与 Token 对齐，以及多样本 OCR 验收仍待完成。 |
 
 ## 历史验证记录（v0.72.0 / build 123）

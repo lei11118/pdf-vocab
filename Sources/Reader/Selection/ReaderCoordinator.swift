@@ -97,11 +97,6 @@ final class ReaderCoordinator: NSObject {
     /// v0.8.3:拖柄对齐自检——每次选区变化只记一行(柄中线 vs 高亮边缘)
     private var lastHandleCheckKey: String?
     private var selectionText = ""
-    private var formulaCircleGesture: MathCircleGesture?
-    private let formulaCircleTrace = CAShapeLayer()
-    private(set) var formulaCircleActive = false
-    private var formulaScanTask: Task<Void, Never>?
-    var onFormulaCircleOutcome: ((String?) -> Void)?
     var contextReadingEnabled = false
     var contextReadingGeneration = 0
 
@@ -189,29 +184,6 @@ final class ReaderCoordinator: NSObject {
         var contextRoute: Bool
         var didMove = false
     }
-    private struct ActiveFormulaSelection {
-        let page: PDFPage
-        let whole: FormulaCircleDetail
-        let originalCrop: UIImage?
-        let detailAt: (CGPoint) -> FormulaCircleDetail?
-        var selectedRegion: CGRect
-    }
-    private var activeFormulaSelection: ActiveFormulaSelection?
-    private final class NativeFormulaPageCache {
-        weak var page: PDFPage?
-        let geometryRevision: String
-        let scan: PDFTextLayout.PageScan
-        let fractions: [NativeFractionLayout.Fraction]
-
-        init(page: PDFPage, geometryRevision: String, scan: PDFTextLayout.PageScan) {
-            self.page = page
-            self.geometryRevision = geometryRevision
-            self.scan = scan
-            self.fractions = NativeFractionLayout.detect(in: scan)
-        }
-    }
-    private var nativeFormulaPageCache: NativeFormulaPageCache?
-
     private struct PendingContextFingerAnchor {
         let viewPoint: CGPoint
         let page: PDFPage
@@ -313,8 +285,6 @@ final class ReaderCoordinator: NSObject {
 
     /// 文档加载完成后调用(压制内置手势 + 挂滚动观察 + 恢复阅读位置)
     func documentDidLoad(_ document: PDFDocument) {
-        activeFormulaSelection = nil
-        releaseNativeFormulaPageCache()
         clearHover()
         // v0.40.2:文档装载后 documentView 才存在 —— 单画布在这里补挂,并补做旧墨迹迁移
         inkSurface?.ensureAttached()
@@ -359,15 +329,11 @@ final class ReaderCoordinator: NSObject {
         }
         reloadPermanentHighlights()
         autoHighlightCurrentPage()
-        if markMode || formulaCircleActive { setScrollPanPencilExcluded(true) }
+        if markMode { setScrollPanPencilExcluded(true) }
     }
 
     /// 视图拆卸前调用(先兜底保存,再停掉所有活动机制,防止悬挂)
     func prepareForTeardown() {
-        cancelFormulaCircle()
-        formulaCircleTrace.removeFromSuperlayer()
-        activeFormulaSelection = nil
-        releaseNativeFormulaPageCache()
         metalHost?.detach()
         onTeardown?()
         overlayProvider?.flushAll()   // v0.9.0:收尾把未落盘的手写存库
@@ -393,9 +359,6 @@ final class ReaderCoordinator: NSObject {
 
     private func documentDidChange() {
         guard let pdfView else { return }
-        cancelFormulaCircle()
-        activeFormulaSelection = nil
-        releaseNativeFormulaPageCache()
         clearHover()
         if let doc = pdfView.document {
             DiagLog.log("docChanged: \(doc.pageCount) pages")
@@ -414,17 +377,15 @@ final class ReaderCoordinator: NSObject {
         suppressNativeSelection(in: pdfView)
         observeScrolling()
         reloadPermanentHighlights()
-        if markMode || formulaCircleActive { setScrollPanPencilExcluded(true) }
+        if markMode { setScrollPanPencilExcluded(true) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self, let view = self.pdfView else { return }
             self.suppressNativeSelection(in: view)
-            if self.markMode || self.formulaCircleActive { self.setScrollPanPencilExcluded(true) }
+            if self.markMode { self.setScrollPanPencilExcluded(true) }
         }
     }
 
     private func pageDidChange() {
-        if formulaScanTask != nil { finishFormulaCircle() }
-        activeFormulaSelection = nil
         // v0.41.0:翻页要把单画布的窗口挪到新页(墨迹留在文档坐标,只换窗口原点)
         inkSurface?.refreshWindow()
         metalHost?.refresh()
@@ -453,7 +414,7 @@ final class ReaderCoordinator: NSObject {
         onPageChanged(index)
         fireReadingTick()
         autoHighlightCurrentPage()
-        if markMode || formulaCircleActive { setScrollPanPencilExcluded(true) }
+        if markMode { setScrollPanPencilExcluded(true) }
     }
 
     private func selectionDidChange() {
@@ -481,52 +442,6 @@ final class ReaderCoordinator: NSObject {
     // MARK: - 手势安装
 
     func installGestures(on view: PDFView) {
-        let circle = MathCircleGesture(target: nil, action: nil)
-        circle.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-        circle.isEnabled = false
-        circle.delegate = self
-        var strokeAnchor: (page: PDFPage, pagePoint: CGPoint, screenPoint: CGPoint, scale: CGFloat)?
-        circle.didBegin = { [weak self] start in
-            strokeAnchor = nil
-            guard let self, let pdfView = self.pdfView, let hit = self.pageHit(start) else { return }
-            strokeAnchor = (hit.page, hit.point, start, pdfView.scaleFactor)
-        }
-        circle.didTrace = { [weak self] points in
-            guard let self else { return }
-            if !points.isEmpty, let scan = self.formulaScanTask {
-                scan.cancel()
-                self.formulaScanTask = nil
-            }
-            if points.isEmpty { strokeAnchor = nil }
-            self.traceFormulaCircle(points)
-        }
-        circle.didFinish = { [weak self] points in
-            guard let anchor = strokeAnchor else { return }
-            Task { @MainActor in
-                guard let self, self.formulaCircleActive, let view = self.pdfView else { return }
-                guard anchor.page.document === view.document,
-                      abs(view.scaleFactor - anchor.scale) < 0.001,
-                      self.pageHit(anchor.screenPoint)?.page === anchor.page else {
-                    self.onFormulaCircleOutcome?("页面在圈选时移动了，请重新画圈。")
-                    return
-                }
-                let projected = view.convert(anchor.pagePoint, from: anchor.page)
-                guard hypot(projected.x - anchor.screenPoint.x, projected.y - anchor.screenPoint.y) < 2 else {
-                    self.onFormulaCircleOutcome?("页面在圈选时移动了，请重新画圈。")
-                    return
-                }
-                self.completeFormulaCircle(points)
-            }
-        }
-        view.addGestureRecognizer(circle)
-        formulaCircleGesture = circle
-        formulaCircleTrace.fillColor = UIColor.clear.cgColor
-        formulaCircleTrace.strokeColor = UIColor.systemIndigo.cgColor
-        formulaCircleTrace.lineWidth = 2.5
-        formulaCircleTrace.lineCap = .round
-        formulaCircleTrace.lineJoin = .round
-        formulaCircleTrace.zPosition = 500
-        view.layer.addSublayer(formulaCircleTrace)
         // 长按选词(手指 0.5s / Pencil 0.45s)
         let fingerPress = UILongPressGestureRecognizer(target: self, action: #selector(handlePress(_:)))
         fingerPress.delegate = self
@@ -889,393 +804,6 @@ final class ReaderCoordinator: NSObject {
         freezeScrolling(true)
     }
 
-    private func cachedNativeFormulaLayout(on page: PDFPage) -> NativeFormulaPageCache {
-        let revision = SelectionGeometry.contextGeometryRevision(for: page)
-        if let cache = nativeFormulaPageCache, cache.page === page, cache.geometryRevision == revision {
-            return cache
-        }
-        let started = CFAbsoluteTimeGetCurrent()
-        let cache = NativeFormulaPageCache(page: page, geometryRevision: revision, scan: PDFTextLayout.scan(on: page))
-        nativeFormulaPageCache = cache
-        let elapsed = (CFAbsoluteTimeGetCurrent() - started) * 1_000
-        DiagLog.log(String(format: "formula.layout: glyphs=%d fractions=%d ms=%.1f",
-                           cache.scan.glyphs.count, cache.fractions.count, elapsed))
-        return cache
-    }
-
-    func setFormulaCircleActive(_ active: Bool) {
-        guard formulaCircleActive != active else { return }
-        if active {
-            drag = nil
-            clearSelection()
-        } else {
-            formulaScanTask?.cancel()
-        }
-        formulaCircleActive = active
-        formulaCircleGesture?.isEnabled = active
-        setScrollPanPencilExcluded(markMode || active)
-        if !active { traceFormulaCircle([]) }
-    }
-
-    private func cancelFormulaCircle() {
-        let wasActive = formulaCircleActive
-        setFormulaCircleActive(false)
-        formulaScanTask?.cancel()
-        formulaScanTask = nil
-        if wasActive {
-            Task { @MainActor [weak self] in
-                guard let self, !self.formulaCircleActive else { return }
-                self.onFormulaCircleOutcome?(nil)
-            }
-        }
-    }
-
-    private func traceFormulaCircle(_ points: [CGPoint]) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if points.count >= 2 {
-            let trace = CGMutablePath()
-            trace.addLines(between: points)
-            formulaCircleTrace.path = trace
-        } else {
-            formulaCircleTrace.path = nil
-        }
-        CATransaction.commit()
-    }
-
-    func completeFormulaCircle(_ screenPoints: [CGPoint]) {
-        traceFormulaCircle([])
-        guard formulaCircleActive, let pdfView, !markMode else { return }
-        formulaScanTask?.cancel()
-        formulaScanTask = nil
-        guard MathCircle.accepts(screenPoints) else {
-            onFormulaCircleOutcome?("沿公式外缘画一个接近闭合的圈。")
-            return
-        }
-        let points = screenPoints.compactMap(pageHit)
-        guard let page = points.first?.page, points.count == screenPoints.count,
-              points.allSatisfy({ $0.page === page }) else {
-            onFormulaCircleOutcome?("请在同一页圈选一个公式。")
-            return
-        }
-        let circle = MathCircle(points.map(\.point))
-        let layout = cachedNativeFormulaLayout(on: page)
-        let scan = layout.scan
-        let enclosedGlyphs = scan.glyphs.enumerated().filter {
-            !$0.element.text.allSatisfy(\.isWhitespace) && circle.enclosesCenter(of: $0.element.rect)
-        }
-        let indices = Set(enclosedGlyphs.map(\.offset))
-        let fractions = layout.fractions.filter { fraction in
-            fraction.orderedGlyphs.contains { indices.contains($0.sourceIndex) }
-        }
-        let hasRasterInCircle = scan.imageBounds.contains { image in
-            image.contains(circle.bounds) || circle.enclosesCenter(of: image)
-        }
-        let radicals = scan.radicalMarks.filter { mark in
-            circle.contains(mark.overbar.start) || circle.contains(mark.overbar.end)
-                || circle.enclosesCenter(of: mark.region)
-        }
-        if !radicals.isEmpty {
-            let completeMarks = radicals.allSatisfy { mark in
-                circle.contains(mark.overbar.start) && circle.contains(mark.overbar.end)
-            }
-            if fractions.isEmpty, completeMarks, let equation = NativeEquationCircleSelection.buildVectorRadicals(
-                glyphs: enclosedGlyphs.map(\.element), marks: radicals
-            ) {
-                beginFormulaSelection(equation.whole, on: page, detailAt: equation.detail(at:))
-                finishFormulaCircle()
-            } else {
-                _ = presentUnverifiedFormula(on: page, circle: circle, displayBox: pdfView.displayBox)
-            }
-            return
-        }
-
-        if NativePiecewiseSelection.hasBrace(in: enclosedGlyphs.map(\.element)) {
-            if fractions.isEmpty, let equation = NativePiecewiseSelection.build(on: scan.glyphs, enclosed: indices) {
-                beginFormulaSelection(equation.whole, on: page, detailAt: equation.detail(at:))
-                finishFormulaCircle()
-            } else if !presentUnverifiedFormula(on: page, circle: circle, displayBox: pdfView.displayBox) {
-                onFormulaCircleOutcome?("请圈住完整的左括号以及每一行的表达式和条件。")
-            }
-            return
-        }
-
-        let hasEquality = enclosedGlyphs.contains { $0.element.text == "=" }
-        if !fractions.isEmpty {
-            if let equation = NativeEquationCircleSelection.build(glyphs: scan.glyphs, enclosedIndices: indices,
-                                                                  fractions: fractions) {
-                beginFormulaSelection(equation.whole, on: page) { point in
-                    equation.detail(at: point)
-                }
-                finishFormulaCircle()
-                return
-            }
-            let allFractionGlyphsInside = fractions.allSatisfy {
-                $0.orderedGlyphs.allSatisfy { indices.contains($0.sourceIndex) }
-            }
-            if hasEquality, allFractionGlyphsInside,
-               presentUnverifiedFormula(on: page, circle: circle, displayBox: pdfView.displayBox) {
-                return
-            }
-            guard fractions.count == 1, let fraction = fractions.first,
-                  indices == Set(fraction.orderedGlyphs.map(\.sourceIndex)),
-                  let reading = NativeFractionReadingSelection.build(fraction: fraction, on: page) else {
-                onFormulaCircleOutcome?("未能核对完整公式。请圈住等式两侧及全部分子和分母。")
-                return
-            }
-            beginFormulaSelection(FormulaCircleDetail(fraction: reading.whole, region: fraction.region),
-                                  on: page) { [weak page] point in
-                guard let page, let hit = fraction.hitTest(point), let detail = reading.detail(for: hit)
-                else { return nil }
-                return FormulaCircleDetail(fraction: detail, layout: fraction, on: page)
-            }
-            finishFormulaCircle()
-            return
-        }
-
-        let glyphs = enclosedGlyphs.map(\.element)
-        let hasScannedContent = hasRasterInCircle || docScanned
-        if hasScannedContent || NativeEquationCircleSelection.hasPositionedNotation(glyphs) {
-            // The geometry scan excludes invisible OCR text. Keep vector
-            // equations on image-backed pages on the native selection path.
-            if let equation = NativeEquationCircleSelection.buildInlineEquation(glyphs) {
-                beginFormulaSelection(equation.whole, on: page, detailAt: equation.detail(at:))
-                finishFormulaCircle()
-            } else if hasScannedContent {
-                recognizeScannedFormula(on: page, circle: circle, displayBox: pdfView.displayBox)
-            } else if !presentUnverifiedFormula(on: page, circle: circle, displayBox: pdfView.displayBox) {
-                onFormulaCircleOutcome?("请圈住公式及全部上下标。")
-            }
-            return
-        }
-
-        if let first = enclosedGlyphs.first?.element {
-            let seed = CGPoint(x: first.rect.midX, y: first.rect.midY)
-            if let line = SelectionGeometry.nativeMathLine(on: page, at: seed),
-               circle.enclosesCenter(of: line.lineBounds),
-               scan.glyphs.filter({ !$0.text.allSatisfy(\.isWhitespace) &&
-                    line.lineBounds.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) })
-                   .allSatisfy({ circle.enclosesCenter(of: $0.rect) }),
-               enclosedGlyphs.allSatisfy({ line.lineBounds.intersects($0.element.rect) }) {
-                beginInlineFormula(selection: line.lineSelection, range: line.lineRange, region: line.lineBounds,
-                                   result: line.readingResult, on: page)
-                finishFormulaCircle()
-                return
-            }
-            // A formula can be embedded inside a prose line. Map exactly the
-            // enclosed glyphs and disallow holes or independent baseline rows.
-            let bounds = glyphs.reduce(CGRect.null) { $0.union($1.rect) }
-            let sameVisualLine = bounds.height <= (glyphs.map { $0.rect.height }.max() ?? 0) * 1.65
-            if sameVisualLine,
-               let mapping = NativeMathGlyphSelection.map(glyphs, on: page, anchoredAt: page.characterIndex(at: seed),
-                                                           allowingInterveningWhitespace: true),
-               let start = mapping.ranges.map(\.location).min(),
-               let end = mapping.ranges.map(NSMaxRange).max(),
-               let source = page.string,
-               let surface = UTF16Span(location: start, length: end - start).substring(in: source),
-               !surface.contains(where: \.isNewline) {
-                let range = NSRange(location: start, length: end - start)
-                let coverage = ContextSelectionRouter.classifySourceRowRanges(requested: range,
-                                                                               returned: mapping.ranges,
-                                                                               sourceText: source)
-                if (coverage == .exact || coverage == .whitespaceOnly),
-                   let result = MathReadingService.resolve(surface), result.status == .parsedText,
-                   let selection = page.selection(for: range) {
-                    beginInlineFormula(selection: selection, range: range, region: bounds, result: result, on: page)
-                    finishFormulaCircle()
-                    return
-                }
-            }
-            if hasEquality, scan.horizontalRules.contains(where: { rule in
-                hypot(rule.end.x - rule.start.x, rule.end.y - rule.start.y) >= 8
-                    && circle.contains(rule.start) && circle.contains(rule.end)
-            }), presentUnverifiedFormula(on: page, circle: circle, displayBox: pdfView.displayBox) {
-                return
-            }
-            onFormulaCircleOutcome?("未找到完整公式。请沿公式外缘重圈，避开旁边的文字。")
-            return
-        }
-
-        if scan.glyphs.isEmpty {
-            recognizeScannedFormula(on: page, circle: circle, displayBox: pdfView.displayBox)
-        } else {
-            onFormulaCircleOutcome?("圈内没有可识别的公式。")
-        }
-    }
-
-    private func finishFormulaCircle() {
-        setFormulaCircleActive(false)
-        onFormulaCircleOutcome?(nil)
-    }
-
-    private func beginFormulaSelection(_ whole: FormulaCircleDetail, on page: PDFPage,
-                                       detailAt: @escaping (CGPoint) -> FormulaCircleDetail?) {
-        activeFormulaSelection = ActiveFormulaSelection(page: page, whole: whole, originalCrop: nil, detailAt: detailAt,
-                                                        selectedRegion: whole.region)
-        applyFormulaDetail(whole)
-    }
-
-    private func beginInlineFormula(selection: PDFSelection, range: NSRange, region: CGRect,
-                                    result: MathReadingResult, on page: PDFPage) {
-        let whole = FormulaCircleDetail(selection: selection, region: region,
-                                        readingResult: result, fractionDetail: nil, isGlyph: false)
-        beginFormulaSelection(whole, on: page) { [weak page] point in
-            guard region.contains(point), let page, let source = page.string,
-                  let glyph = SelectionGeometry.initialCharacter(on: page, at: point, tolerance: 0, within: range),
-                  let actual = SelectionGeometry.sourceRanges(of: glyph, on: page).first,
-                  let surface = UTF16Span(range: actual, in: source)?.substring(in: source),
-                  let symbol = surface.first(where: { !$0.isWhitespace }) else { return nil }
-            return FormulaCircleDetail(selection: glyph, region: glyph.bounds(for: page),
-                                       readingResult: MathSymbolReading.detail(String(symbol)),
-                                       fractionDetail: nil, isGlyph: true)
-        }
-    }
-
-    private func applyFormulaDetail(_ detail: FormulaCircleDetail) {
-        activeFormulaSelection?.selectedRegion = detail.region
-        if let selection = detail.selection {
-            applySelection(selection, src: detail.isGlyph ? "math-glyph" : "math-formula",
-                           preservesNativeMathParent: true, verifiedFractionDetail: detail.fractionDetail,
-                           explicitMathResult: detail.readingResult, mathHighlightRegion: detail.region)
-        } else if let result = detail.readingResult, let active = activeFormulaSelection {
-            let image: UIImage?
-            if detail.region == active.whole.region, let originalCrop = active.originalCrop {
-                image = originalCrop
-            } else {
-                let displayBox = pdfView?.displayBox ?? .mediaBox
-                let crop = detail.region.insetBy(dx: -2, dy: -2).intersection(active.page.bounds(for: displayBox))
-                image = renderMathCrop(on: active.page, crop: crop)
-            }
-            updateFormulaWithCrop(result, image: image, on: active.page, region: detail.region)
-        }
-    }
-
-    private func newFormulaDetail(on page: PDFPage, at point: CGPoint) -> FormulaCircleDetail? {
-        guard let active = activeFormulaSelection, active.page === page,
-              let detail = active.detailAt(point), detail.region != active.selectedRegion else { return nil }
-        return detail
-    }
-
-    @discardableResult
-    private func presentUnverifiedFormula(on page: PDFPage, circle: MathCircle, displayBox: PDFDisplayBox) -> Bool {
-        let crop = circle.bounds.intersection(page.bounds(for: displayBox))
-        guard let image = renderMathCrop(on: page, crop: crop, clippingTo: circle.path) else { return false }
-        let result = MathReadingResult(sourceText: "圈选公式", latex: nil, unicode: nil,
-                                       explanation: "已保留原页。当前无法核对这个公式的完整结构与各符号位置。",
-                                       status: .needsReview, ast: nil)
-        presentFormulaCrop(result, image: image, on: page, region: crop)
-        return true
-    }
-
-    private func presentFormulaCrop(_ result: MathReadingResult, image: UIImage, on page: PDFPage, region: CGRect) {
-        updateFormulaWithCrop(result, image: image, on: page, region: region)
-        finishFormulaCircle()
-    }
-
-    private func updateFormulaWithCrop(_ result: MathReadingResult, image: UIImage?, on page: PDFPage, region: CGRect) {
-        applyHighlightDesired([annotationKey(page, region): (page, region)], rejected: 0, t0: CFAbsoluteTimeGetCurrent())
-        appliedKey = nil
-        appliedCharCount = result.sourceText.count
-        selectionText = result.sourceText
-        refreshHandles()
-        onSelectionInfo(SelectionInfo(text: result.sourceText, wordCount: 0, primaryTerm: "",
-                                      mathReadingResult: result, mathSourceImage: image))
-    }
-
-    private func recognizeScannedFormula(on page: PDFPage, circle: MathCircle, displayBox: PDFDisplayBox) {
-        let crop = circle.bounds.intersection(page.bounds(for: displayBox))
-        guard SelectionGeometry.isValid(crop) else {
-            onFormulaCircleOutcome?("请缩小圈选范围到单个公式。")
-            return
-        }
-        let longSide = max(crop.width, crop.height)
-        let shortSide = min(crop.width, crop.height)
-        // Long inline equations contain thin radical bars and small indices.
-        // Preserve the strokes with a taller bitmap while capping its width.
-        let preferredShortSide: CGFloat = crop.width >= crop.height * 5 ? 128 : 72
-        let scale = max(2, min(12, 1_800 / longSide, preferredShortSide / shortSide))
-        guard let image = renderMathCrop(on: page, crop: crop, clippingTo: circle.path, scale: scale),
-              let bitmap = image.cgImage else {
-            onFormulaCircleOutcome?("请缩小圈选范围到单个公式。")
-            return
-        }
-        formulaScanTask?.cancel()
-        onFormulaCircleOutcome?("正在识别扫描公式…")
-        let started = ProcessInfo.processInfo.systemUptime
-        formulaScanTask = Task { @MainActor [weak self, weak page] in
-            let worker = Task.detached(priority: .userInitiated) {
-                ScannedFormulaReading.recognize(in: bitmap)
-            }
-            let candidate = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: {
-                worker.cancel()
-            }
-            guard !Task.isCancelled, let self, let page, self.formulaCircleActive else { return }
-            let elapsed = (ProcessInfo.processInfo.systemUptime - started) * 1_000
-            DiagLog.log(String(format: "formula.scan pixels=%dx%d ms=%.1f",
-                               bitmap.width, bitmap.height, elapsed))
-            self.formulaScanTask = nil
-            guard let candidate else {
-                self.onFormulaCircleOutcome?("圈内没有可识别的公式。")
-                return
-            }
-            let result = ScannedFormulaReading.readingResult(for: candidate)
-            if result.status == .parsedOCR {
-                let rows: [ScannedFormulaReading.RecognizedRow]
-                let permitsWholeRow: Bool
-                switch candidate {
-                case .fraction(let numerator, let denominator):
-                    rows = [numerator, denominator]
-                    permitsWholeRow = true
-                case .oneLine(let line) where !line.glyphs.isEmpty:
-                    rows = [line]
-                    permitsWholeRow = false
-                default:
-                    rows = []
-                    permitsWholeRow = false
-                }
-                let whole = FormulaCircleDetail(region: crop, result: result)
-                if !rows.isEmpty {
-                    self.activeFormulaSelection = ActiveFormulaSelection(page: page, whole: whole, originalCrop: image, detailAt: { point in
-                        Self.scannedFractionDetail(at: point, crop: crop, rows: rows, permitsWholeRow: permitsWholeRow)
-                    }, selectedRegion: crop)
-                }
-            }
-            self.presentFormulaCrop(result, image: image, on: page, region: crop)
-
-        }
-    }
-
-    static func scannedFractionDetail(at point: CGPoint, crop: CGRect,
-                                      rows: [ScannedFormulaReading.RecognizedRow],
-                                      permitsWholeRow: Bool = true) -> FormulaCircleDetail? {
-        func pageRect(_ normalized: CGRect) -> CGRect {
-            CGRect(x: crop.minX + normalized.minX * crop.width, y: crop.minY + normalized.minY * crop.height,
-                   width: normalized.width * crop.width, height: normalized.height * crop.height)
-        }
-        guard let row = rows.first(where: { pageRect($0.bounds).contains(point) }) else { return nil }
-        if !row.nestedRows.isEmpty,
-           let detail = scannedFractionDetail(at: point, crop: crop, rows: row.nestedRows) {
-            return detail
-        }
-        let hits = row.glyphs.filter { pageRect($0.bounds).contains(point) }
-        let glyph = hits.count == 1 ? hits.first : nil
-        guard glyph != nil || permitsWholeRow else { return nil }
-        let text = glyph?.text ?? row.text
-        let rect = pageRect(glyph?.bounds ?? row.bounds)
-        let symbol = glyph.map { MathSymbolReading.detail($0.text) }
-        let latex = glyph == nil ? row.latex : symbol?.latex
-        let reading = MathReadingResult(sourceText: text, latex: latex,
-                                         unicode: text, explanation: symbol?.explanation ?? "扫描识别结果，请对照原图核对。",
-                                         status: .parsedOCR, ast: symbol?.ast)
-        return FormulaCircleDetail(region: rect, result: reading, isGlyph: glyph != nil)
-    }
-
-    private func releaseNativeFormulaPageCache() {
-        nativeFormulaPageCache = nil
-    }
-
     @objc private func handlePress(_ gesture: UILongPressGestureRecognizer) {
         let kind = Self.kind(of: gesture)
         var pendingContextAnchor: PendingContextFingerAnchor?
@@ -1331,7 +859,6 @@ final class ReaderCoordinator: NSObject {
                                          to: hit,
                                          viewPoint: viewPoint,
                                          gesture: gesture) {
-                activeFormulaSelection = nil
                 return
             }
 
@@ -1340,7 +867,6 @@ final class ReaderCoordinator: NSObject {
                page === hit.page,
                let firstLine = lineRects.first, let lastLine = lineRects.last,
                lineRects.contains(where: { $0.contains(hit.point) }) {
-                activeFormulaSelection = nil
                 if contextReadingEnabled,
                    ocrSelectionActive,
                    let snapshot = pinnedSnapshot(for: page) {
@@ -1373,7 +899,6 @@ final class ReaderCoordinator: NSObject {
                 return
             }
 
-            activeFormulaSelection = nil
 
             // ② 新选词:文字层优先;无文字层(扫描版)走 OCR 词框(v0.11.0,M6)
             let t0 = CFAbsoluteTimeGetCurrent()
@@ -1542,7 +1067,6 @@ final class ReaderCoordinator: NSObject {
     // MARK: - 悬停预览(v0.11.0,M4-B)
 
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
-        guard !formulaCircleActive else { return }
         guard let pdfView else { return }
         // v0.23.0:无论选词还是书写模式都记录悬停位置 —— 挤压工具盘据此定位
         if gesture.state == .began || gesture.state == .changed {
@@ -2103,28 +1627,6 @@ final class ReaderCoordinator: NSObject {
     #if DEBUG
     /// Read-only geometry snapshot for the DEBUG-only human-reading UI fixture.
     /// It reports PDF text/OCR data already owned by this reader and never selects text.
-    func replayFormulaCircleAudit() {
-        guard let pdfView, let page = pdfView.currentPage else { return }
-        let scan = PDFTextLayout.scan(on: page)
-        let fraction = NativeFractionLayout.detect(in: scan).first
-        let isSchrodinger = ProcessInfo.processInfo.arguments.contains("--human-reading-audit-schrodinger")
-        let bounds: CGRect
-        if ProcessInfo.processInfo.arguments.contains("--human-reading-audit-piecewise") {
-            bounds = HumanReadingAuditFixture.piecewisePageRegion
-        } else if isSchrodinger {
-            bounds = HumanReadingAuditFixture.schrodingerPageRegion.insetBy(dx: -24, dy: -24)
-        } else {
-            bounds = fraction?.region ?? CGRect(x: 43, y: 245, width: 235, height: 59)
-        }
-        let screen = pdfView.convert(bounds, from: page).insetBy(dx: -15, dy: -11)
-        let points = (0...36).map { index in
-            let angle = Double(index) * 2 * .pi / 36
-            return CGPoint(x: screen.midX + screen.width / 2 * cos(angle),
-                           y: screen.midY + screen.height / 2 * sin(angle))
-        }
-        completeFormulaCircle(points)
-    }
-
     func humanReadingAuditSnapshotJSON() -> String {
         guard let pdfView, let page = pdfView.currentPage else { return "{}" }
         let pageIndex = currentPageIndexFor(page: page)
@@ -2142,23 +1644,6 @@ final class ReaderCoordinator: NSObject {
             return json
         }
         if ProcessInfo.processInfo.arguments.contains("--human-reading-audit-viewport-only") {
-            return encode()
-        }
-        if ProcessInfo.processInfo.arguments.contains("--human-reading-audit-fraction-only") {
-            if activeFormulaSelection != nil, let window = pdfView.window {
-                let source = (page.string ?? "") as NSString
-                let denominator = source.range(of: "91")
-                if denominator.location != NSNotFound,
-                   let digit = page.selection(for: NSRange(location: NSMaxRange(denominator) - 1, length: 1)) {
-                    let rect = digit.bounds(for: page)
-                    if SelectionGeometry.isValid(rect) {
-                        let viewPoint = pdfView.convert(CGPoint(x: rect.midX, y: rect.midY), from: page)
-                        let point = pdfView.convert(viewPoint, to: window)
-                        snapshot["wordPoints"] = [["text": "91", "source": "text",
-                                                   "endX": Double(point.x), "endY": Double(point.y)]]
-                    }
-                }
-            }
             return encode()
         }
         let pageBounds = page.bounds(for: .mediaBox)
@@ -2254,19 +1739,7 @@ final class ReaderCoordinator: NSObject {
             return pointEntry(text: nearest?.text ?? "", point: point, source: "link")
         }
 
-        let mathGlyphPoints: [[String: Any]]
-        if ProcessInfo.processInfo.arguments.contains("--human-reading-audit-schrodinger")
-            || ProcessInfo.processInfo.arguments.contains("--human-reading-audit-piecewise") {
-            mathGlyphPoints = PDFTextLayout.scan(on: page).glyphs.compactMap { glyph in
-                guard !glyph.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      let point = screenPoint(CGPoint(x: glyph.rect.midX, y: glyph.rect.midY)) else { return nil }
-                return pointEntry(text: glyph.text, point: point, source: "math-glyph")
-            }
-        } else {
-            mathGlyphPoints = []
-        }
         snapshot["wordPoints"] = wordPoints
-        snapshot["mathGlyphPoints"] = mathGlyphPoints
         snapshot["linePoints"] = linePoints
         snapshot["linkPoints"] = linkPoints
         snapshot["handlePoints"] = [handleEntry(startHandle), handleEntry(endHandle)].compactMap { $0 }
@@ -2285,7 +1758,6 @@ final class ReaderCoordinator: NSObject {
                                    range: ClosedRange<Int>,
                                    src: String,
                                    verifiedPhraseGroupSpan: UTF16Span? = nil) {
-        activeFormulaSelection = nil
         guard let pdfView else { return }
         let snapshot: PinnedOCRSelectionSnapshot?
         let words: [OCRWord]
@@ -2512,11 +1984,6 @@ final class ReaderCoordinator: NSObject {
                 view.openLink(link)
                 return
             }
-            if !markMode, let detail = newFormulaDetail(on: page, at: pagePoint) {
-                menu.dismiss()
-                applyFormulaDetail(detail)
-                return
-            }
             // 命中判定留宽容差(行间隙/选区边缘的点击都算"点选区")
             let onSelection = rects.contains { $0.page === page && $0.rect.contains(pagePoint) }
             if onSelection {
@@ -2536,7 +2003,6 @@ final class ReaderCoordinator: NSObject {
     /// 双击选词(并弹菜单)。
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
         guard let pdfView, gesture.state == .ended else { return }
-        activeFormulaSelection = nil
         hasUserInteracted = true
         let viewPoint = gesture.location(in: pdfView)
         _ = selectText(at: viewPoint, source: "doubleTap")
@@ -2603,7 +2069,6 @@ final class ReaderCoordinator: NSObject {
     /// 三击选行(对应原生"三击选段落";PDF 场景取整行)。
     @objc private func handleTripleTap(_ gesture: UITapGestureRecognizer) {
         guard let pdfView, gesture.state == .ended else { return }
-        activeFormulaSelection = nil
         hasUserInteracted = true
         let viewPoint = gesture.location(in: pdfView)
         guard let hit = pageHit(viewPoint),
@@ -2622,15 +2087,9 @@ final class ReaderCoordinator: NSObject {
                                 src: String,
                                 contextRoute: Bool = false,
                                 geometryQuality: SourceGeometryQuality = .approximate,
-                                contextualOverride: ContextualSelection? = nil,
-                                preservesNativeMathParent: Bool = false,
-                                verifiedFractionDetail: NativeFractionReadingSelection.Detail? = nil,
-                                explicitMathResult: MathReadingResult? = nil,
-                                mathHighlightRegion: CGRect? = nil) {
-        let text = verifiedFractionDetail?.sourceText ?? explicitMathResult?.sourceText
-            ?? contextualOverride?.displaySurface ?? SelectionGeometry.lookupText(for: selection)
+                                contextualOverride: ContextualSelection? = nil) {
+        let text = contextualOverride?.displaySurface ?? SelectionGeometry.lookupText(for: selection)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if !preservesNativeMathParent { activeFormulaSelection = nil }
         lastAnySelectionChangeTime = CFAbsoluteTimeGetCurrent()
         if !contextReadingEnabled {
             ocrSelectionActive = false
@@ -2648,14 +2107,13 @@ final class ReaderCoordinator: NSObject {
             ocrContextOverride = nil
         }
         let pageIndex = selection.pages.first.flatMap { pdfView?.document?.index(for: $0) } ?? -1
-        let mathKey = preservesNativeMathParent ? "|\(src)|" : ""
-        let key = "\(pageIndex)|\(SelectionGeometry.identity(for: selection))|\(text)\(mathKey)"
+        let key = "\(pageIndex)|\(SelectionGeometry.identity(for: selection))|\(text)"
         guard key != appliedKey else { return }
         appliedKey = key
         stopReadingSpeech()
         appliedCharCount = text.count
         selectionText = text
-        updateHighlight(for: selection, including: mathHighlightRegion)
+        updateHighlight(for: selection)
         refreshHandles()
         let display = text.count > 400 ? String(text.prefix(400)) + "…" : text
         let wordCount = SelectionGeometry.isSingleWordText(text) ? 1:WordPicker.countWords(in:text)
@@ -2687,47 +2145,34 @@ final class ReaderCoordinator: NSObject {
             contextual = base.borrowingVerifiedPhraseTranslationScope(from: expansion.contextual, preferred: true) ?? base
         }
         readingSelection = contextual
-        let mathResult = explicitMathResult ?? verifiedFractionDetail?.readingResult
-            ?? (src == "math-glyph" ? MathSymbolReading.detail(text) : nil)
         onSelectionInfo(SelectionInfo(
             text: display,
             wordCount: wordCount,
             primaryTerm: primaryTerm,
-            contextual: contextual,
-            mathReadingResult: mathResult,
-            mathSourceImage: preservesNativeMathParent ? sourceMathImage(selection, region: mathHighlightRegion) : nil
+            contextual: contextual
         ))
-        let isMathSelection = preservesNativeMathParent
-        if !isMathSelection, wordCount <= 1, !primaryTerm.isEmpty {
+        if wordCount <= 1, !primaryTerm.isEmpty {
             vocabDidSelectWord(term: primaryTerm)
         }
         resuppressSoon()
     }
 
     /// 差量更新蓝色高亮:只移除消失的行、只新增出现的行;越界矩形拒绝并计数。
-    private func updateHighlight(for selection: PDFSelection, including region: CGRect? = nil) {
+    private func updateHighlight(for selection: PDFSelection) {
         let t0 = CFAbsoluteTimeGetCurrent()
         var desired: [String: (page: PDFPage, rect: CGRect)] = [:]
         var rejected = 0
-        let coveringPage = selection.pages.count == 1 ? selection.pages.first : nil
-        if let region,
-           let page = coveringPage,
-           SelectionGeometry.isValid(region),
-           region.intersects(page.bounds(for: pdfView?.displayBox ?? .cropBox).insetBy(dx: -24, dy: -24)) {
-            desired[annotationKey(page, region)] = (page, region)
-        } else {
-            for page in selection.pages {
-                let pageBounds = page.bounds(for: pdfView?.displayBox ?? .cropBox)
-                let lineSelections = selection.selectionsByLine()
-                    .prefix(Self.maxHighlightLines)
-                    .filter { $0.pages.first === page }
-                var lineRects = lineSelections.map { SelectionGeometry.placedBounds(of:$0,on:page) }
-                if lineRects.isEmpty { lineRects = [selection.bounds(for: page)] }
-                for rect in lineRects {
-                    guard SelectionGeometry.isValid(rect) else { rejected += 1; continue }
-                    guard rect.intersects(pageBounds.insetBy(dx: -24, dy: -24)) else { rejected += 1; continue }
-                    desired[annotationKey(page, rect)] = (page, rect)
-                }
+        for page in selection.pages {
+            let pageBounds = page.bounds(for: pdfView?.displayBox ?? .cropBox)
+            let lineSelections = selection.selectionsByLine()
+                .prefix(Self.maxHighlightLines)
+                .filter { $0.pages.first === page }
+            var lineRects = lineSelections.map { SelectionGeometry.placedBounds(of:$0,on:page) }
+            if lineRects.isEmpty { lineRects = [selection.bounds(for: page)] }
+            for rect in lineRects {
+                guard SelectionGeometry.isValid(rect) else { rejected += 1; continue }
+                guard rect.intersects(pageBounds.insetBy(dx: -24, dy: -24)) else { rejected += 1; continue }
+                desired[annotationKey(page, rect)] = (page, rect)
             }
         }
         applyHighlightDesired(desired, rejected: rejected, t0: t0)
@@ -2784,7 +2229,6 @@ final class ReaderCoordinator: NSObject {
         stopReadingSpeech()
         readingSelection = nil
         expandReadingPhrase = nil
-        activeFormulaSelection = nil
         holdMenuWork?.cancel()
         holdMenuWork = nil
         stopAutoscroll()
@@ -2815,7 +2259,6 @@ final class ReaderCoordinator: NSObject {
         guard generation > contextReadingGeneration else { return }
         contextReadingEnabled = enabled
         contextReadingGeneration = generation
-        if !enabled { releaseNativeFormulaPageCache() }
         drag = nil
         clearContextOCRSourceCache()
         clearSelection(notifySelection: false)
@@ -2833,7 +2276,6 @@ final class ReaderCoordinator: NSObject {
         stopReadingSpeech()
         readingSelection = nil
         expandReadingPhrase = nil
-        activeFormulaSelection = nil
         holdMenuWork?.cancel()
         holdMenuWork = nil
         stopAutoscroll()
@@ -3049,14 +2491,12 @@ final class ReaderCoordinator: NSObject {
         metalHost?.isDrawingEnabled = on
         let changed = markMode != on
         markMode = on
-        if changed { activeFormulaSelection = nil }
-        if on { cancelFormulaCircle() }
         (pdfView as? VocabPDFView)?.handwritingMode = on
         // v0.13.1(紧急修复):值未变也要幂等重臂 —— PDFView 加载文档/翻页/重排会重建内部
         // 手势层级,一次性设置会被顶掉;SwiftUI 每次 updateUIView 都走这里,天然成为重臂时机。
         pencilPressRef?.isEnabled = !on
         guard changed else {
-            if on || formulaCircleActive { setScrollPanPencilExcluded(true) }
+            if on { setScrollPanPencilExcluded(true) }
             return
         }
         clearHover()
@@ -3681,9 +3121,6 @@ final class ReaderCoordinator: NSObject {
     }
 
     private func readingMenuActions() -> [UIMenuElement] {
-        if activeFormulaSelection != nil {
-            return [UIAction(title: "选择整个公式") { [weak self] _ in self?.selectWholeFormula() }]
-        }
         guard contextReadingEnabled, readingSelection != nil else { return [] }
         var actions: [UIMenuElement] = []
         if expandReadingPhrase != nil {
@@ -3705,45 +3142,6 @@ final class ReaderCoordinator: NSObject {
     var canExpandReadingPhrase: Bool { expandReadingPhrase != nil }
     var canSpeakReadingSelection: Bool {
         readingSelection != nil
-    }
-
-    var canSelectWholeFormula: Bool {
-        guard let parent = activeFormulaSelection else { return false }
-        return parent.selectedRegion != parent.whole.region
-    }
-
-    func selectWholeFormula() {
-        guard let parent = activeFormulaSelection else { return }
-        menu.dismiss()
-        applyFormulaDetail(parent.whole)
-    }
-
-    private func sourceMathImage(_ selection: PDFSelection, region: CGRect?) -> UIImage? {
-        guard let page = selection.pages.first, let pageRef = page.pageRef else { return nil }
-        let bounds = pageRef.getBoxRect(.mediaBox)
-        let crop = (region ?? SelectionGeometry.placedBounds(of: selection, on: page))
-            .insetBy(dx: -2, dy: -2).intersection(bounds)
-        return renderMathCrop(on: page, crop: crop)
-    }
-
-    private func renderMathCrop(on page: PDFPage, crop: CGRect, clippingTo outline: CGPath? = nil,
-                                scale: CGFloat = 2) -> UIImage? {
-        guard let pageRef = page.pageRef, SelectionGeometry.isValid(crop), crop.width <= 1_200, crop.height <= 600 else { return nil }
-        let format = UIGraphicsImageRendererFormat()
-        format.opaque = true
-        format.scale = scale
-        return UIGraphicsImageRenderer(size: crop.size, format: format).image { renderer in
-            let context = renderer.cgContext
-            context.setFillColor(UIColor.white.cgColor)
-            context.fill(CGRect(origin: .zero, size: crop.size).insetBy(dx: -1, dy: -1))
-            context.translateBy(x: -crop.minX, y: crop.maxY)
-            context.scaleBy(x: 1, y: -1)
-            if let outline {
-                context.addPath(outline)
-                context.clip(using: .evenOdd)
-            }
-            context.drawPDFPage(pageRef)
-        }
     }
 
     func toggleReadingSpeech() { SpeechService.shared.pauseOrContinue(owner: speechOwner) }
@@ -4255,11 +3653,6 @@ extension ReaderCoordinator: UIGestureRecognizerDelegate {
         if gestureRecognizer === fingerPressRef {
             pendingContextFingerAnchor = nil
         }
-        if gestureRecognizer === formulaCircleGesture {
-            guard formulaCircleActive, !markMode, let pdfView else { return false }
-            return pageHit(touch.location(in: pdfView)) != nil
-        }
-        if formulaCircleActive, touch.type == .pencil { return false }
         if menu.containsToolbar(touch.view) { return false }
         // A drawing Pencil (including laser) cannot enter any selection path.
         if markMode && touch.type == .pencil { return false }
@@ -4273,11 +3666,7 @@ extension ReaderCoordinator: UIGestureRecognizerDelegate {
         }
         // A nearby handle's 44pt drag target must not swallow a new double/triple tap.
         let multiTap = (gestureRecognizer as? UITapGestureRecognizer).map { $0.numberOfTapsRequired >= 2 } ?? false
-        if !multiTap, let pdfView, handleHitTest(touch.location(in: pdfView)) {
-            guard gestureRecognizer === tapRef,
-                  let hit = pageHit(touch.location(in: pdfView)) else { return false }
-            guard newFormulaDetail(on: hit.page, at: hit.point) != nil else { return false }
-        }
+        if !multiTap, let pdfView, handleHitTest(touch.location(in: pdfView)) { return false }
         if gestureRecognizer === fingerPressRef || gestureRecognizer === pencilPressRef,
            let pdfView {
             let touchPoint = touch.location(in: pdfView)
@@ -4312,17 +3701,11 @@ extension ReaderCoordinator: UIGestureRecognizerDelegate {
         return true
     }
 
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        gestureRecognizer === formulaCircleGesture && formulaCircleActive
-            && (otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UITapGestureRecognizer)
-    }
 
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        if gestureRecognizer === formulaCircleGesture || otherGestureRecognizer === formulaCircleGesture { return false }
         if gestureRecognizer.view is SelectionHandleView || otherGestureRecognizer.view is SelectionHandleView { return false }
         // A press selecting linked text and a tap activating it are mutually exclusive.
         if gestureRecognizer is UITapGestureRecognizer || otherGestureRecognizer is UITapGestureRecognizer { return false }

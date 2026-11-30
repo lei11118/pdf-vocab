@@ -5,7 +5,6 @@ enum ReaderCardContent: Equatable {
     case word(String)
     case sentence(String, Int)
     case contextual(ContextualSelection)
-    case math(MathReadingResult)
 }
 
 /// 词卡与生词本之间的查询、收录及义项选择接口。
@@ -26,8 +25,6 @@ struct WordCardPanel: View {
     let onSelectWord: (String) -> Void
     var vocab: CardVocabBridge? = nil
     var contextReadingEnabled = false
-    var mathSourceImage: UIImage? = nil
-    var selectWholeFormula: (() -> Void)? = nil
     var selectPhrase: (() -> Void)? = nil
     var speakSelection: ((Bool) -> Void)? = nil
     var pauseSpeech: (() -> Void)? = nil
@@ -63,9 +60,6 @@ struct WordCardPanel: View {
                 }
             case .contextual(let selection):
                 ContextualCardView(selection: selection, onClose: onClose, vocab: vocab)
-            case .math(let result):
-                MathMeaningCard(result: result, onClose: onClose, sourceImage: mathSourceImage,
-                                selectWholeFormula: selectWholeFormula)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -521,16 +515,12 @@ struct CompactCardView: View {
             return text
         case .contextual(let selection):
             return selection.displaySurface
-        case .math(let result):
-            return result.sourceText
         }
     }
 
     @ViewBuilder
     var body: some View {
-        if case .math(let result) = content {
-            CompactMathCardContent(result: result)
-        } else if case .contextual(let selection) = content {
+        if case .contextual(let selection) = content {
             CompactContextualCardContent(selection: selection, dictionaryDefinitions: translation)
                 .task(id: content) { await loadTranslation(id: content) }
         } else {
@@ -554,7 +544,6 @@ struct CompactCardView: View {
         switch content {
         case .word(let term): return term
         case .contextual(let selection): return selection.displaySurface
-        case .math: return nil
         case .sentence: return nil
         }
     }

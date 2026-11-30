@@ -13,7 +13,7 @@
 
 ## 实验开关
 
-语境阅读实验开关 `contextReading.enabled` 默认关闭。数学和预取开关 `contextReading.mathEnabled`、`contextReading.prefetchEnabled` 也默认关闭；启用子开关仍要求语境阅读总开关开启。本次旧整句翻译缓存不读取这些开关。
+语境阅读实验开关 `contextReading.enabled` 默认关闭。预取开关 `contextReading.prefetchEnabled` 也默认关闭；启用子开关仍要求语境阅读总开关开启。本次旧整句翻译缓存不读取这些开关。
 
 ## CI 回归范围
 

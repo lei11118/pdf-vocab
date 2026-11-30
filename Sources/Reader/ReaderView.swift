@@ -39,8 +39,6 @@ struct ReaderView: View {
     /// v0.24.0:改成**按书记忆**(pencil.doc.<sha>.mark),回主页不再强制退出书写 ——
     /// 用户反馈"用过的工具回到主界面再进来就被重置了"。设置里可关掉"恢复上次书写状态"。
     @State private var markMode = false
-    @State private var formulaCircleActive = false
-    @State private var formulaCircleMessage: String?
     /// v0.11.0(M4-B):Pencil 悬停预览 / 触觉开关
     @AppStorage("pencilHoverPreview") private var pencilHoverPreview = true
     @AppStorage("pencilHaptics") private var pencilHaptics = true
@@ -122,9 +120,6 @@ struct ReaderView: View {
                 if let cardContent, case .contextual = cardContent {
                     self.cardContent = nil
                     translationRequest = nil
-                } else if let cardContent, case .math = cardContent {
-                    self.cardContent = nil
-                    translationRequest = nil
                 }
             }
             .task {
@@ -153,7 +148,6 @@ struct ReaderView: View {
             .onChange(of: capturing) { _, active in
                 if active {
                     readerHandle.coordinator?.clearHover()
-                    if formulaCircleActive { setFormulaCircle(false) }
                 }
             }
             .onChange(of: arcAnchor != nil) { _,open in if open { readerHandle.coordinator?.clearHover(); wordInteraction.clear() } }
@@ -165,7 +159,6 @@ struct ReaderView: View {
                 if on {
                     translationPrefetch?.cancel()
                     cancelPendingOCRCharacterRefinement()
-                    if formulaCircleActive { setFormulaCircle(false) }
                 }
             }
             .onChange(of: dockBounds) { _, size in
@@ -602,11 +595,11 @@ struct ReaderView: View {
                         } label: { Label("在新窗口打开当前 PDF", systemImage: "macwindow.badge.plus") }
                     }
                     Button("弧形工具设置") { showToolCustomization = true }
-                    Button {
-                        setFormulaCircle(!formulaCircleActive)
-                    } label: {
-                        Label(formulaCircleActive ? "退出圈识公式" : "圈识公式", systemImage: "lasso")
-                    }
+                    Button("全文搜索") { showSearch = true }
+                    Button("目录与书签") { showOutline = true }
+                    Button("生词本") { showVocab = true }
+                    Button("知识图谱") { showGraph = true }
+                    Button("词频分析") { showAnalyze = true }
                     Divider()
                     Toggle(isOn: $nightMode) {
                         Label("夜间模式", systemImage: "moon.fill")
@@ -658,6 +651,7 @@ struct ReaderView: View {
                     } label: {
                         Label("导出批注版 PDF", systemImage: "square.and.arrow.up.on.square")
                     }
+                    .disabled(exportProgress != nil)
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 15, weight: .bold))
@@ -684,7 +678,6 @@ struct ReaderView: View {
                 onUndo: { readerHandle.coordinator?.undoInk() },
                 onRedo: { readerHandle.coordinator?.redoInk() },
                 onExitWriting: { markMode = false },
-                onCircleFormula: { setFormulaCircle(true) },
                 onDockDragChanged: { translation in handleDockDrag(translation) },
                 onDockDragEnded: { endDockDrag() },
                 onDockReset: { resetDock() }
@@ -704,60 +697,18 @@ struct ReaderView: View {
             .animation(dockDragActive || reduceMotion ? nil : DS.Motion.spring, value: dockOffset)
             .animation(reduceMotion ? nil : DS.Motion.quickSpring, value: dockDragActive)
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-        } else if !focusMode || formulaCircleActive {
-            VStack(spacing: DS.Space.xs) {
-                if formulaCircleActive {
-                    Text(formulaCircleMessage ?? "用 Apple Pencil 沿公式外缘画圈，抬笔识别")
-                        .font(DS.Fonts.caption)
-                        .foregroundStyle(DS.foreground1)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .dsFloatingPanel(radius: DS.Radius.pill)
-                        .accessibilityIdentifier("reader.formula-circle-instruction")
+        } else if !focusMode {
+            HStack(spacing: 3) {
+                readingModeSegment(title: "阅读模式", systemImage: "text.cursor", active: true) {}
+                readingModeSegment(title: "标记模式", systemImage: "pencil.tip", active: false) {
+                    markMode = true
                 }
-                HStack(spacing: 3) {
-                    readingModeSegment(
-                        title: "阅读模式",
-                        systemImage: "text.cursor",
-                        active: !formulaCircleActive
-                    ) { setFormulaCircle(false) }
-                    readingModeSegment(
-                        title: "标记模式",
-                        systemImage: "pencil.tip",
-                        active: false
-                    ) {
-                        if formulaCircleActive { setFormulaCircle(false) }
-                        markMode = true
-                    }
-                    readingModeSegment(
-                        title: "圈识公式",
-                        systemImage: "function",
-                        active: formulaCircleActive
-                    ) { setFormulaCircle(!formulaCircleActive) }
-                    .accessibilityIdentifier("reader.formula-circle-tool")
-                }
-                .padding(4)
-                .dsFloatingPanel(radius: DS.Radius.pill)
             }
+            .padding(4)
+            .dsFloatingPanel(radius: DS.Radius.pill)
             .padding(.bottom, DS.Space.m)
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
-    }
-
-    private func setFormulaCircle(_ active: Bool) {
-        guard let coordinator = readerHandle.coordinator else { return }
-        if active {
-            if markMode {
-                markMode = false
-                coordinator.setMarkMode(false)
-            }
-            arcAnchor = nil
-            wordInteraction.clear()
-            translationPrefetch?.cancel()
-        }
-        formulaCircleActive = active
-        formulaCircleMessage = nil
-        coordinator.setFormulaCircleActive(active)
     }
 
     /// Reading actions live next to the page rather than in the document header.
@@ -869,16 +820,6 @@ struct ReaderView: View {
                     HumanReadingAuditSnapshotView(handle: readerHandle)
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if formulaCircleActive && ProcessInfo.processInfo.arguments.contains("--human-reading-audit-circle") {
-                    Button("回放测试圈") {
-                        readerHandle.coordinator?.replayFormulaCircleAudit()
-                    }
-                    .accessibilityIdentifier("reader.audit-replay-formula-circle")
-                    .padding(.trailing, 8)
-                    .padding(.bottom, 120)
-                }
-            }
 #endif
             // PDFKit and every coordinate-based overlay share this full-bleed root;
             // the reader chrome remains composed by chromeContent in the safe area.
@@ -889,9 +830,6 @@ struct ReaderView: View {
 
     private func closeReaderCard() {
         if let cardContent, case .contextual = cardContent {
-            readerHandle.coordinator?.dismissSelection()
-            translationRequest = nil
-        } else if let cardContent, case .math = cardContent {
             readerHandle.coordinator?.dismissSelection()
             translationRequest = nil
         }
@@ -915,9 +853,6 @@ struct ReaderView: View {
                 translationRequest:translationRequest,
                 contextReadingEnabled:contextReadingEnabled,
                 reserveTop: reserveTop,
-                mathSourceImage: currentSelectionInfo?.mathSourceImage,
-                selectWholeFormula: readerHandle.coordinator?.canSelectWholeFormula == true
-                    ? { readerHandle.coordinator?.selectWholeFormula() } : nil,
                 selectPhrase: readerHandle.coordinator?.canExpandReadingPhrase == true
                     ? { readerHandle.coordinator?.selectReadingPhrase() } : nil,
                 speakSelection: readerHandle.coordinator?.canSpeakReadingSelection == true
@@ -1193,10 +1128,6 @@ struct ReaderView: View {
                         scheduleTranslationPrefetch()
                     },
                     markMode: markMode,
-                    onFormulaCircleOutcome: { message in
-                        formulaCircleMessage = message
-                        if message == nil { formulaCircleActive = false }
-                    },
                     contextReadingEnabled: contextReadingEnabled,
                     contextReadingGeneration: contextReadingGeneration,
                     contextOCRPage: contextOCRPage,
@@ -1219,7 +1150,7 @@ struct ReaderView: View {
                     },
                     toolSession: pencilTools,
                     onPencilSqueeze: { point in
-                        guard !capturing, !formulaCircleActive else { return }
+                        guard !capturing else { return }
                         if arcAnchor != nil { arcAnchor = nil; return }
                         if !markMode, wordInteraction.squeeze() { return }
                         // v0.19.0:挤压 = 开关工具栏 —— 第一次打开弧形工具盘,再挤一次收起
@@ -1350,11 +1281,6 @@ struct ReaderView: View {
             }
         }
         currentSelectionInfo = info
-        if let math = info.mathReadingResult {
-            translationRequest = nil
-            cardContent = .math(math)
-            return
-        }
         if let contextual, shouldShowContextualCard(contextual) {
             translationRequest = nil
             cardContent = .contextual(contextual)
@@ -1374,15 +1300,6 @@ struct ReaderView: View {
     // See the Swift 6.3.3 ownership workaround on receiveSelection.
     @_optimize(none)
     private func translateSelection(_ text: String) {
-        if let info = currentSelectionInfo,
-           info.text == text || info.mathReadingResult?.sourceText == text,
-           (info.contextual == nil
-                || info.contextual?.generation == contextReadingGeneration),
-           let math = info.mathReadingResult {
-            translationRequest = nil
-            cardContent = .math(math)
-            return
-        }
         if let info = currentSelectionInfo,
            info.text == text,
            let contextual = info.contextual,
@@ -1440,7 +1357,7 @@ struct ReaderView: View {
     }
 
     private var readerIsIdleForTranslation: Bool {
-        contextReadingEnabled && scenePhase == .active && !markMode && !formulaCircleActive
+        contextReadingEnabled && scenePhase == .active && !markMode
             && !capturing && arcAnchor == nil && cardContent == nil && !wordInteraction.isHovering
     }
 

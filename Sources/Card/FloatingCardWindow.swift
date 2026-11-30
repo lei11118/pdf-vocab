@@ -34,8 +34,6 @@ struct FloatingCardWindow: View {
     var translationRequest: SentenceTranslationRequest? = nil
     var contextReadingEnabled = false
     var reserveTop: CGFloat = 0
-    var mathSourceImage: UIImage? = nil
-    var selectWholeFormula: (() -> Void)? = nil
     var selectPhrase: (() -> Void)? = nil
     var speakSelection: ((Bool) -> Void)? = nil
     var pauseSpeech: (() -> Void)? = nil
@@ -43,8 +41,7 @@ struct FloatingCardWindow: View {
     var body: some View {
         ReaderWindowSurface(bounds:bounds,onClose:onClose,reserveTop:reserveTop) {
             WordCardPanel(content:content,onClose:onClose,onSelectWord:onSelectWord,vocab:vocab,
-                          contextReadingEnabled:contextReadingEnabled, mathSourceImage: mathSourceImage,
-                          selectWholeFormula: selectWholeFormula,
+                          contextReadingEnabled:contextReadingEnabled,
                           selectPhrase: selectPhrase, speakSelection: speakSelection, pauseSpeech: pauseSpeech)
                 .environment(\.readerPanelClose, onClose)
                 .environmentObject(sentenceTranslation)

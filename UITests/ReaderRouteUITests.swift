@@ -284,7 +284,7 @@ final class ReaderRouteUITests:XCTestCase {
             if writing { app.buttons["标记模式"].tap() }
             for label in ["全文搜索","目录与书签","生词本","弧形工具设置","知识图谱","词频分析","页面缩略图","设置","清空本页手写"] {
                 let action: XCUIElement
-                if sideActions.contains(label) {
+                if sideActions.contains(label) && !writing {
                     action = app.buttons[label].firstMatch
                 } else {
                     app.buttons["更多"].tap()
@@ -522,199 +522,7 @@ extension ReaderRouteUITests {
         add(cacheAttachment)
         XCTAssertTrue(cacheMessage.contains("语境翻译缓存已清理"), "Cache clear should succeed on the healthy audit database; actual result: \(cacheMessage)")
 
-        XCTAssertFalse(app.switches["math-reading-toggle"].exists)
     }
-
-    @objc func testPiecewiseCirclePreservesBothRowsAndSelectsTheConditionSymbol() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--human-reading-audit", "--human-reading-audit-circle",
-                               "--human-reading-audit-piecewise", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
-        let document = app.buttons.containing(.staticText, identifier: "Piecewise-audit").firstMatch
-        XCTAssertTrue(document.waitForExistence(timeout: 20))
-        document.tap()
-        let observer = app.descendants(matching: .any).matching(identifier: "human-reading-audit.snapshot").firstMatch
-        let snapshot = waitForAudit(observer, timeout: 20) {
-            self.point(in: $0, key: "mathGlyphPoints", text: "≥", source: "math-glyph") != nil
-        }
-        let leaf = try XCTUnwrap(point(in: snapshot, key: "mathGlyphPoints", text: "≥", source: "math-glyph"))
-
-        let tool = app.buttons["reader.formula-circle-tool"]
-        XCTAssertTrue(tool.waitForExistence(timeout: 10))
-        tool.tap()
-        let replay = app.buttons["reader.audit-replay-formula-circle"]
-        XCTAssertTrue(replay.waitForExistence(timeout: 5))
-        replay.tap()
-
-        let latex = app.staticTexts["math-card-latex"].firstMatch
-        guard latex.waitForExistence(timeout: 10) else {
-            attachAuditScreenshot("piecewise-circle-before-result", app: app)
-            attachAuditDiagnostics("piecewise-circle-before-result", app: app, observer: observer)
-            return XCTFail("Expected LaTeX with the two verified rows")
-        }
-        XCTAssertTrue(app.images["math-card-original-crop"].firstMatch.exists)
-        XCTAssertTrue(latex.label.contains(#"\begin{cases}3x+1 & x\geq"#) || latex.label.contains(#"\begin{cases}3x+1 & x\ge"#))
-        XCTAssertTrue(latex.label.contains(#"x^{2} & x<2\end{cases}"#))
-        let copy = app.buttons["math-card-copy-latex"].firstMatch
-        XCTAssertTrue(copy.isHittable, "Copy LaTeX is immediately reachable beside the visual comparison")
-        copy.tap()
-        XCTAssertEqual(copy.label, "已复制")
-        let fullLatex = latex.label
-        attachAuditScreenshot("piecewise-original-and-rendered", app: app)
-
-        coordinate(for: leaf, in: app).tap()
-        XCTAssertNotNil(waitForAudit(observer, timeout: 10) { ($0["selectedText"] as? String) == "≥" })
-        XCTAssertEqual(app.staticTexts["math-card-source"].firstMatch.label, "≥")
-        let whole = app.buttons["math-card-select-whole"]
-        XCTAssertTrue(whole.waitForExistence(timeout: 5))
-        whole.tap()
-        XCTAssertEqual(latex.label, fullLatex)
-    }
-
-    @objc func testSchrodingerCircleShowsOriginalAndExactEquationThenSelectsDerivative() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--human-reading-audit", "--human-reading-audit-circle",
-                               "--human-reading-audit-schrodinger", "-AppleLanguages", "(zh-Hans)",
-                               "-AppleLocale", "zh_CN"]
-        app.launch()
-        let document = app.buttons.containing(.staticText, identifier: "Schrodinger-audit-native").firstMatch
-        XCTAssertTrue(document.waitForExistence(timeout: 20))
-        document.tap()
-        let observer = app.descendants(matching: .any).matching(identifier: "human-reading-audit.snapshot").firstMatch
-        let initial = waitForAudit(observer, timeout: 20) {
-            self.point(in: $0, key: "mathGlyphPoints", text: "∂", source: "math-glyph") != nil
-        }
-        let leaf = try XCTUnwrap(point(in: initial, key: "mathGlyphPoints", text: "∂", source: "math-glyph"))
-        coordinate(for: leaf, in: app).press(forDuration: 1)
-        XCTAssertNotNil(waitForAudit(observer, timeout: 15) { !($0["selectedText"] as? String ?? "").isEmpty })
-        XCTAssertFalse(app.staticTexts["math-card-source"].exists, "Ordinary selection does not invoke formula recognition")
-        let tool = app.buttons["reader.formula-circle-tool"]
-        XCTAssertTrue(tool.waitForExistence(timeout: 10))
-        tool.tap()
-        let replay = app.buttons["reader.audit-replay-formula-circle"]
-        XCTAssertTrue(replay.waitForExistence(timeout: 5))
-        replay.tap()
-        let source = app.staticTexts["math-card-source"].firstMatch
-        if !source.waitForExistence(timeout: 15) {
-            attachAuditScreenshot("schrodinger-circle-failure", app: app)
-            XCTFail(app.staticTexts["reader.formula-circle-instruction"].firstMatch.label)
-            return
-        }
-        XCTAssertEqual(source.label, "−(ℏ²)/(2m)(∂²Ψ(x,t))/(∂x²)+U(x,t)Ψ(x,t)=iℏ(∂Ψ(x,t))/(∂t)")
-        XCTAssertTrue(app.images["math-card-original-crop"].firstMatch.exists)
-        let latex = app.staticTexts["math-card-latex"].firstMatch.label
-        XCTAssertEqual(latex.components(separatedBy: "\\frac").count - 1, 3)
-        XCTAssertEqual(latex.components(separatedBy: "\\partial").count - 1, 4)
-        attachAuditScreenshot("schrodinger-original-and-rendered", app: app)
-
-        coordinate(for: leaf, in: app).tap()
-        XCTAssertNotNil(waitForAudit(observer, timeout: 15) { ($0["selectedText"] as? String) == "∂" })
-        XCTAssertEqual(source.label, "∂")
-        XCTAssertEqual(app.staticTexts["math-card-latex"].firstMatch.label.trimmingCharacters(in: .whitespaces),
-                       "\\partial")
-        attachAuditScreenshot("schrodinger-exact-partial-derivative", app: app)
-
-        let whole = app.buttons["math-card-select-whole"]
-        XCTAssertTrue(whole.waitForExistence(timeout: 5))
-        whole.tap()
-        XCTAssertEqual(app.staticTexts["math-card-latex"].firstMatch.label, latex)
-    }
-
-    @objc func testFormulaCircleToolUsesOriginalCropAndPreservesFractionDetail() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--human-reading-audit", "--human-reading-audit-circle",
-                               "--human-reading-audit-fraction-only",
-                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
-
-        let native = app.buttons.containing(.staticText, identifier: "Human-reading-audit-text").firstMatch
-        XCTAssertTrue(native.waitForExistence(timeout: 20))
-        native.tap()
-        let observer = app.descendants(matching: .any).matching(identifier: "human-reading-audit.snapshot").firstMatch
-        let initial = waitForAudit(observer, timeout: 30) {
-            $0["scrollY"] is Double && ($0["page"] as? Int) == 0
-        }
-        let initialOffset = try XCTUnwrap(initial?["scrollY"] as? Double)
-        app.buttons["标记模式"].tap()
-        XCTAssertTrue(app.buttons["回到阅读模式"].waitForExistence(timeout: 5))
-        let tool = app.buttons["reader.formula-circle-tool"]
-        XCTAssertTrue(tool.waitForExistence(timeout: 10))
-        XCTAssertTrue(tool.isHittable, "The writing palette can arm the formula tool directly")
-        tool.tap()
-        let instruction = app.staticTexts["reader.formula-circle-instruction"]
-        XCTAssertTrue(instruction.waitForExistence(timeout: 5))
-        attachAuditScreenshot("formula-circle-tool-active", app: app)
-
-        // XCTest drags use a finger. The armed Pencil tool must leave PDF scrolling available.
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.63))
-        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -86)),
-                    withVelocity: .slow, thenHoldForDuration: 0)
-        XCTAssertNotNil(waitForAudit(observer, timeout: 10) {
-            abs(($0["scrollY"] as? Double ?? initialOffset) - initialOffset) > 24 && ($0["page"] as? Int) == 0
-        }, "Finger drag scrolls the PDF with the Pencil formula tool armed")
-        XCTAssertTrue(instruction.label.contains("Apple Pencil"))
-        XCTAssertFalse(app.staticTexts["math-card-source"].exists)
-
-        // Replay around the fraction at its current position after scrolling.
-        let replay = app.buttons["reader.audit-replay-formula-circle"]
-        XCTAssertTrue(replay.waitForExistence(timeout: 5))
-        replay.tap()
-        let source = app.staticTexts["math-card-source"].firstMatch
-        XCTAssertTrue(source.waitForExistence(timeout: 15))
-        XCTAssertEqual(source.label, "(73)/(91)")
-        XCTAssertTrue(app.images["math-card-original-crop"].firstMatch.exists)
-        XCTAssertEqual(app.staticTexts["math-card-latex"].firstMatch.label, "\\frac{73}{91}")
-        XCTAssertFalse(instruction.exists)
-        attachAuditScreenshot("formula-circle-original-and-rendered-fraction", app: app)
-
-        let detailSnapshot = waitForAudit(observer, timeout: 10) {
-            self.point(in: $0, key: "wordPoints", text: "91", source: "text", edge: .end) != nil
-        }
-        let leaf = try XCTUnwrap(point(in: detailSnapshot, key: "wordPoints", text: "91", source: "text", edge: .end))
-        coordinate(for: leaf, in: app).tap()
-        let digitVisible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "1"), object: source)
-        XCTAssertEqual(XCTWaiter.wait(for: [digitVisible], timeout: 20), .completed,
-                       "Tapping the denominator digit replaces the formula card with the exact symbol")
-        attachAuditScreenshot("formula-circle-follow-up-exact-digit", app: app)
-
-        let whole = app.buttons["math-card-select-whole"]
-        XCTAssertTrue(whole.waitForExistence(timeout: 5))
-        whole.tap()
-        XCTAssertEqual(source.label, "(73)/(91)")
-        XCTAssertEqual(app.staticTexts["math-card-latex"].firstMatch.label, "\\frac{73}{91}")
-        XCTAssertTrue(app.images["math-card-original-crop"].firstMatch.exists)
-        attachAuditScreenshot("formula-circle-restored-original-and-rendered-fraction", app: app)
-    }
-
-    @objc func testSchrodingerCirclePreservesRasterWithoutFlatteningFractions() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--human-reading-audit", "--human-reading-audit-circle",
-                               "--human-reading-audit-schrodinger",
-                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        app.launch()
-
-        let scan = app.buttons.containing(.staticText, identifier: "Schrodinger-audit-raster").firstMatch
-        XCTAssertTrue(scan.waitForExistence(timeout: 20))
-        scan.tap()
-        let tool = app.buttons["reader.formula-circle-tool"]
-        XCTAssertTrue(tool.waitForExistence(timeout: 15))
-        tool.tap()
-        let replay = app.buttons["reader.audit-replay-formula-circle"]
-        XCTAssertTrue(replay.waitForExistence(timeout: 5))
-        replay.tap()
-        let source = app.staticTexts["math-card-source"].firstMatch
-        if !source.waitForExistence(timeout: 25) {
-            attachAuditScreenshot("schrodinger-raster-failure", app: app)
-            XCTFail("Expected the original raster coverage: \(app.staticTexts["reader.formula-circle-instruction"].firstMatch.label)")
-            return
-        }
-        XCTAssertTrue(app.images["math-card-original-crop"].firstMatch.exists)
-        XCTAssertEqual(app.staticTexts["math-card-status"].firstMatch.label, "结构待核对")
-        XCTAssertFalse(app.staticTexts["math-card-latex"].firstMatch.exists)
-        attachAuditScreenshot("schrodinger-raster-original-for-review", app: app)
-    }
-
-
 
     @objc func testPDFScrollsWithSidebarSearchOpenInBothModes() throws {
         let app = XCUIApplication()
@@ -893,7 +701,7 @@ extension ReaderRouteUITests {
             .firstMatch
         XCTAssertTrue(panel.waitForExistence(timeout: 10), "The \(title) panel must be open before closing it")
         let close = panel.buttons["关闭窗口"].firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "Close the \(title) panel, leaving any word or math card intact")
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "Close the \(title) panel, leaving any word card intact")
         close.tap()
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: panel)
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed)
