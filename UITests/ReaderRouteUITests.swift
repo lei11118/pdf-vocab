@@ -27,6 +27,29 @@ final class ReaderRouteUITests:XCTestCase {
         }
         XCUIDevice.shared.orientation = .portrait
     }
+    func testLibraryOriginalManagementReturnsToTheSamePDF() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--human-reading-audit", "--human-reading-audit-viewport-only",
+                               "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+
+        let document = app.buttons.containing(.staticText, identifier: "Human-reading-audit-text").firstMatch
+        XCTAssertTrue(document.waitForExistence(timeout: 20))
+        document.press(forDuration: 1)
+        let manage = app.buttons["管理原件"].firstMatch
+        XCTAssertTrue(manage.waitForExistence(timeout: 10))
+        manage.tap()
+
+        let chooseOriginal = app.buttons["在「文件」中选择原件"]
+        XCTAssertTrue(chooseOriginal.waitForExistence(timeout: 10))
+        attachAuditScreenshot("library-original-management", app: app)
+        app.buttons["完成"].tap()
+
+        XCTAssertTrue(document.waitForExistence(timeout: 10))
+        document.tap()
+        XCTAssertTrue(app.buttons["reader.page-indicator"].waitForExistence(timeout: 15))
+    }
+
     func testContextAndDictionaryShareScrollableSurfaces() {
         let app = XCUIApplication()
         app.launchArguments = ["--context-display-audit","-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
