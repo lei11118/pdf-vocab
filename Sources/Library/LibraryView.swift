@@ -623,7 +623,7 @@ struct LibraryView: View {
 
         Task { @MainActor in
             var failures: [String] = []
-            for delivery in deliveries {
+            for await delivery in deliveries {
                 defer {
                     if let cleanupURL = delivery.cleanupURL {
                         try? FileManager.default.removeItem(at: cleanupURL)
