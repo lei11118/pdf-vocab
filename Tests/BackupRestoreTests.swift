@@ -123,8 +123,8 @@ final class BackupRestoreTests: XCTestCase {
             let from = try self.makePersonalData(in: originals)
             let to = try self.makePersonalData(in: restored)
             defer {
-                from.defaults.removePersistentDomain(forName: originals.path)
-                to.defaults.removePersistentDomain(forName: restored.path)
+                from.defaults.removePersistentDomain(forName: self.preferencesDomain(for: originals))
+                to.defaults.removePersistentDomain(forName: self.preferencesDomain(for: restored))
             }
             let book = try self.addBook(to: source, directory: originals)
             let imported = UUID().uuidString + ".sqlite"
@@ -134,7 +134,7 @@ final class BackupRestoreTests: XCTestCase {
             from.defaults.set("horizontal", forKey: "readerLayoutMode")
             from.defaults.set(false, forKey: "pencilHoverPreview")
             from.defaults.set(0.34, forKey: "pencil.doc.\(book.sha256).dockX")
-            PencilToolState.saveDoc(PencilToolState(), sha: book.sha256, defaults: from.defaults)
+            PencilToolStateStore.saveDoc(PencilToolState(), sha: book.sha256, defaults: from.defaults)
             from.defaults.set("source-only", forKey: "test.unrelated")
             to.defaults.set("target-value", forKey: "test.unrelated")
 
@@ -150,7 +150,7 @@ final class BackupRestoreTests: XCTestCase {
             XCTAssertEqual(to.defaults.string(forKey: "readerLayoutMode"), "horizontal")
             XCTAssertEqual(to.defaults.object(forKey: "pencilHoverPreview") as? Bool, false)
             XCTAssertEqual(to.defaults.double(forKey: "pencil.doc.\(book.sha256).dockX"), 0.34, accuracy: 0.001)
-            XCTAssertNotNil(PencilToolState.loadDoc(book.sha256, defaults: to.defaults))
+            XCTAssertNotNil(PencilToolStateStore.loadDoc(book.sha256, defaults: to.defaults))
             XCTAssertEqual(to.defaults.string(forKey: "test.unrelated"), "target-value")
         }
     }
@@ -163,8 +163,8 @@ final class BackupRestoreTests: XCTestCase {
             let from = try self.makePersonalData(in: originals)
             let to = try self.makePersonalData(in: restored)
             defer {
-                from.defaults.removePersistentDomain(forName: originals.path)
-                to.defaults.removePersistentDomain(forName: restored.path)
+                from.defaults.removePersistentDomain(forName: self.preferencesDomain(for: originals))
+                to.defaults.removePersistentDomain(forName: self.preferencesDomain(for: restored))
             }
             try self.writeDictionary(at: from.legacyDictionary, meaning: "备份")
             try self.writeDictionary(at: to.legacyDictionary, meaning: "本机")
@@ -187,7 +187,11 @@ final class BackupRestoreTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return BackupService.PersonalData(dictionaryDirectory: folder,
                                           legacyDictionary: root.appendingPathComponent("userdict.sqlite"),
-                                          defaults: try XCTUnwrap(UserDefaults(suiteName: root.path)))
+                                          defaults: try XCTUnwrap(UserDefaults(suiteName: preferencesDomain(for: root))))
+    }
+
+    private func preferencesDomain(for root: URL) -> String {
+        "backup-tests." + root.deletingLastPathComponent().lastPathComponent + "." + root.lastPathComponent
     }
 
     private func writeDictionary(at url: URL, meaning: String) throws {

@@ -20,10 +20,10 @@ enum BackupPreferences {
         }
         for axis in ["X", "Y", "W", "H"] { keys["readerCard" + axis] = .number }
         keys["dictionary.disabled.v1"] = .textList
-        keys[PencilToolState.globalKey] = .pencilState
+        keys[PencilToolStateStore.globalKey] = .pencilState
         for record in records {
             let sha = record.sha256
-            keys[PencilToolState.docKey(sha)] = .pencilState
+            keys[PencilToolStateStore.docKey(sha)] = .pencilState
             keys["pencil.doc.\(sha).mark"] = .bool
             keys["pencil.doc.\(sha).dockX"] = .number
             keys["pencil.doc.\(sha).dockY"] = .number
@@ -63,7 +63,7 @@ enum BackupPreferences {
             return (value as? [String]).map { $0.count <= 10_000 && $0.allSatisfy { $0.utf8.count <= 256 } } ?? false
         case .pencilState:
             guard let data = value as? Data, data.count <= 256 * 1024 else { return false }
-            return PencilToolState.decode(data) != nil
+            return PencilToolStateStore.decode(data) != nil
         }
     }
 }
