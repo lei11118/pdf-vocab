@@ -11,6 +11,8 @@ final class BackupRestoreTests: XCTestCase {
             try self.addFolder("existing", to: live)
             try self.addFolder("restored", to: source)
             try source.dbQueue.write { db in
+                try db.execute(sql: "DROP TABLE document_original")
+                try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = ?", arguments: ["v17.documentOriginal"])
                 try db.execute(sql: "DROP TABLE context_translation_payload")
                 try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = ?", arguments: ["v16.contextTranslationPayloads"])
                 try db.execute(sql: "CREATE TABLE knowledge_graph(id TEXT PRIMARY KEY, payload BLOB NOT NULL)")
@@ -26,6 +28,7 @@ final class BackupRestoreTests: XCTestCase {
             XCTAssertEqual(try self.folderIDs(in: live), ["restored"])
             try connection.read { db in
                 XCTAssertTrue(try db.tableExists("context_translation_payload"))
+                XCTAssertTrue(try db.tableExists("document_original"))
                 XCTAssertEqual(try Data.fetchOne(db, sql: "SELECT payload FROM knowledge_graph"), Data("graph".utf8))
             }
             XCTAssertEqual(try Data(contentsOf: snapshot), original)
@@ -59,14 +62,28 @@ final class BackupRestoreTests: XCTestCase {
             let to = directory.appendingPathComponent("restored-assets", isDirectory: true)
             try FileManager.default.createDirectory(at: from, withIntermediateDirectories: true)
             let record = try self.addBook(to: source, directory: from)
+            let credential = Data("device-only-test-bookmark-\(UUID())".utf8)
+            try source.dbQueue.write { db in
+                try db.execute(sql: "INSERT INTO document_original VALUES (?, ?, ?)",
+                               arguments: [record.sha256, "original.pdf", credential])
+            }
             let image = Data([137, 80, 78, 71])
             try image.write(to: from.appendingPathComponent("saved.png"))
 
             let zip = try BackupService.exportBackup(db: source, pdfDirectory: from, graphDirectory: from)
             defer { try? FileManager.default.removeItem(at: zip) }
+            let archive = try Archive(url: zip, accessMode: .read)
+            let entry = try XCTUnwrap(archive["readword.sqlite"])
+            var snapshotBytes = Data()
+            _ = try archive.extract(entry) { snapshotBytes.append($0) }
+            XCTAssertNil(snapshotBytes.range(of: credential))
+            XCTAssertEqual(try DocumentStore(db: source).original(for: record)?.bookmark, credential)
             try BackupService.restoreBackup(from: zip, to: live, pdfDirectory: to, graphDirectory: to)
 
             XCTAssertEqual(try live.dbQueue.read { try DocumentRecord.fetchOne($0, key: record.id) }, record)
+            let restoredOriginal = try XCTUnwrap(DocumentStore(db: live).original(for: record))
+            XCTAssertEqual(restoredOriginal.fileName, "original.pdf")
+            XCTAssertNil(restoredOriginal.bookmark)
             XCTAssertEqual(try Data(contentsOf: to.appendingPathComponent(record.fileName)),
                            try Data(contentsOf: from.appendingPathComponent(record.fileName)))
             XCTAssertEqual(try Data(contentsOf: to.appendingPathComponent("saved.png")), image)

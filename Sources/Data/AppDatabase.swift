@@ -25,6 +25,13 @@ final class AppDatabase: @unchecked Sendable {
         try dbQueue.writeWithoutTransaction { db in
             try db.execute(sql: "VACUUM INTO ?", arguments: [url.path])
         }
+        do {
+            let snapshot = try DatabaseQueue(path: url.path)
+            try Self.removeDocumentAuthorizations(from: snapshot)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
     }
 
     /// Validate and migrate an isolated copy before touching the live queue.
@@ -46,6 +53,7 @@ final class AppDatabase: @unchecked Sendable {
             else { throw RestoreError.unsupportedSnapshot }
         }
         try migrator.migrate(candidate)
+        try Self.removeDocumentAuthorizations(from: candidate)
         try candidate.read { db in
             // An applied-migration list alone cannot prove the document table is present.
             _ = try DocumentRecord.fetchCount(db)
@@ -60,6 +68,17 @@ final class AppDatabase: @unchecked Sendable {
         // inside the backup transaction and rolls back incomplete steps.
         try candidate.backup(to: dbQueue)
         DiagLog.log("backup: database restored")
+    }
+
+    private static func removeDocumentAuthorizations(from queue: DatabaseQueue) throws {
+        try queue.writeWithoutTransaction { db in
+            guard try db.tableExists("document_original"),
+                  try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM document_original WHERE bookmark IS NOT NULL)") == true
+            else { return }
+            try db.execute(sql: "PRAGMA secure_delete = ON")
+            try db.execute(sql: "UPDATE document_original SET bookmark = NULL")
+            try db.execute(sql: "VACUUM")
+        }
     }
 
     private enum RestoreError: LocalizedError {
@@ -283,6 +302,14 @@ final class AppDatabase: @unchecked Sendable {
             try db.create(index: "idx_context_translation_payload_last_access",
                           on: "context_translation_payload",
                           columns: ["lastAccess"])
+        }
+        migrator.registerMigration("v17.documentOriginal") { db in
+            try db.create(table: "document_original") { t in
+                t.column("docSha", .text).primaryKey()
+                    .references("document", column: "sha256", onDelete: .cascade)
+                t.column("fileName", .text).notNull()
+                t.column("bookmark", .blob)
+            }
         }
         return migrator
     }

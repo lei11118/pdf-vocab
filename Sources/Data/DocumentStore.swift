@@ -182,7 +182,7 @@ struct DocumentStore: Sendable {
 
     // MARK: - Helpers
 
-    private func scratchDirectory() throws -> URL {
+    func scratchDirectory() throws -> URL {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("import-scratch", isDirectory: true)
         if !fm.fileExists(atPath: dir.path) {

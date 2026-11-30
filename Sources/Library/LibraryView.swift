@@ -19,6 +19,7 @@ struct LibraryView: View {
     @State private var pendingFolderDelete: WorkspaceFolder?
     @State private var documents: [DocumentRecord] = []
     @State private var showImporter = false
+    @State private var originalDocument: DocumentRecord?
     @State private var importingLabel: String?
     @State private var errorMessage: String?
     @State private var pendingDelete: DocumentRecord?
@@ -121,6 +122,9 @@ struct LibraryView: View {
                     }
                 )
                 .ignoresSafeArea()
+            }
+            .sheet(item: $originalDocument) { document in
+                DocumentOriginalView(document: document, store: store, onRepair: reload)
             }
             .sheet(isPresented: $showDiagnostics) {
                 DiagnosticsView()
@@ -341,6 +345,7 @@ struct LibraryView: View {
                                 Button { move(doc, to: folder.id) } label: { Label(folder.name, systemImage: folder.icon) }
                             }
                         }
+                        Button("管理原件", systemImage: "link") { originalDocument = doc }
                         Button("删除", role: .destructive) { pendingDelete = doc }
                     }
                 }
