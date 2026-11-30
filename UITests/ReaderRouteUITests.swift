@@ -56,7 +56,7 @@ final class ReaderRouteUITests:XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app.launch()
 
-        let source = app.descendants(matching: .any).matching(identifier: "drop-audit-source").firstMatch
+        let source = app.staticTexts["drop-audit-source"].firstMatch
         XCTAssertTrue(source.waitForExistence(timeout: 15))
         let title = try XCTUnwrap(source.value as? String)
         let book = app.buttons.containing(.staticText, identifier: title).firstMatch
@@ -65,8 +65,12 @@ final class ReaderRouteUITests:XCTestCase {
         source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 1.2, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.4)
 
-        XCTAssertTrue(book.waitForExistence(timeout: 20))
         attachAuditScreenshot("bookshelf-after-pdf-drop", app: app)
+        guard book.waitForExistence(timeout: 20) else {
+            XCTFail("Dropped document did not appear under the name supplied by its provider: \(title)")
+            return
+        }
+        attachAuditScreenshot("bookshelf-imported-pdf", app: app)
         book.tap()
         XCTAssertTrue(app.buttons["reader.page-indicator"].waitForExistence(timeout: 15))
     }

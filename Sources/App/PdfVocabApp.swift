@@ -74,7 +74,11 @@ private struct PDFDropAuditView<Content: View>: View {
                     .background(.regularMaterial, in: Capsule())
                     .accessibilityIdentifier("drop-audit-source")
                     .accessibilityValue(file.deletingPathExtension().lastPathComponent)
-                    .onDrag { NSItemProvider(contentsOf: file) ?? NSItemProvider() }
+                    .onDrag {
+                        let provider = NSItemProvider(contentsOf: file) ?? NSItemProvider()
+                        provider.suggestedName = file.lastPathComponent
+                        return provider
+                    }
             }
         }
         .task {
