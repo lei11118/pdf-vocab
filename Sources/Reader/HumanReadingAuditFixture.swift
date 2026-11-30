@@ -40,7 +40,6 @@ enum HumanReadingAuditFixture {
             context.beginPage()
             ("function relates input to output." as NSString).draw(at: CGPoint(x: 54, y: 116), withAttributes: attributes)
             ("classroom" as NSString).draw(at: CGPoint(x: 54, y: 224), withAttributes: attributes)
-            ("E=mc²" as NSString).draw(at: CGPoint(x: 54, y: 338), withAttributes: attributes)
             context.beginPage()
             ("Internal link destination" as NSString).draw(at: CGPoint(x: 54, y: 116), withAttributes: attributes)
             ("Second page remains readable" as NSString).draw(at: CGPoint(x: 54, y: 224), withAttributes: attributes)

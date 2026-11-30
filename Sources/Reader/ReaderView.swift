@@ -686,6 +686,9 @@ struct ReaderView: View {
                 DockSizeReader { size in
                     if abs(size.width - dockSize.width) > 0.5 || abs(size.height - dockSize.height) > 0.5 {
                         dockSize = size
+                        if !dockDragActive {
+                            dockOffset = ToolDockPosition.clamp(dockOffset, bounds: dockBounds, dockSize: size)
+                        }
                     }
                 }
             )

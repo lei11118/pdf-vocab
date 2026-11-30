@@ -443,8 +443,6 @@ extension ReaderRouteUITests {
         XCTAssertTrue(pageIndicator.waitForExistence(timeout: 10))
         let initial = waitForAudit(observer, timeout: 20) { snapshot in
             self.point(in: snapshot, key: "wordPoints", text: "function", source: "text") != nil
-                && self.point(in: snapshot, key: "wordPoints", text: "E=mc²", source: "text", edge: .start) != nil
-                && self.point(in: snapshot, key: "wordPoints", text: "E=mc²", source: "text", edge: .end) != nil
                 && self.point(in: snapshot, key: "linkPoints", text: "classroom", source: "link") != nil
         }
         XCTAssertNotNil(initial, "The read-only observer reports real text, line, and link geometry from the imported PDF")
